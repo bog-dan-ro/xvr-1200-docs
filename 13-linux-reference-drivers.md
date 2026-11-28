@@ -52,13 +52,14 @@ them.
 
 ### 13.2.1 Source layout and per-file responsibilities
 
-`drm-wildcat/Makefile` composes one module from ten objects:
+`drm-wildcat/Makefile` composes one module from eleven objects:
 
 ```make
 obj-m := wildcat_kms.o
 wildcat_kms-y := wildcat_main.o wildcat_i2c.o wildcat_modeset.o \
 		 wildcat_display.o wildcat_dma.o wildcat_ucode.o \
-		 wildcat_cursor.o wildcat_3d.o wildcat_gem.o wildcat_recovery.o
+		 wildcat_cursor.o wildcat_3d.o wildcat_gem.o wildcat_recovery.o \
+		 wildcat_two_pipe.o
 ```
 
 | file | contents |
@@ -76,6 +77,7 @@ wildcat_kms-y := wildcat_main.o wildcat_i2c.o wildcat_modeset.o \
 | `wildcat_i2c.c` | bit-banged I2C (LM75 thermal sensor, monitor DDC) and the hwmon channel |
 | `wildcat_gem.c` | the driver's GEM object: a shmem object carrying a second, read-only scanout mapping whose cache attributes defeat virtual-alias staleness ([§6.10.3](06-dma-and-memory.md)) |
 | `wildcat_recovery.c` | the opt-in recovery worker (`auto_recover`): replays the vendor's board initialization after a DMA wedge on a still-responsive aperture ([§3](03-probe-init-and-safety.md)) |
+| `wildcat_two_pipe.c` | the two-pipe topology behind `dual_head=1`: one Cougar per head, the per-head mode set, and the `wildcat_heads` / `wildcat_two_pipe` debugfs files ([§4](04-display-and-modeset.md)) |
 | `wildcat_3d.c` | the kernel-owned first-use context, target planner, and the preamble/clear/swap/readback/copy/accum/texture builders |
 | `wildcat_3d_bootstrap.h` | portable builder for everything `wildcat_3d.c` emits, plus the prefix-size constants |
 | `wildcat_3d_client.h` | portable client-side emitter (the userspace half of the stream) |
@@ -84,6 +86,8 @@ wildcat_kms-y := wildcat_main.o wildcat_i2c.o wildcat_modeset.o \
 | `wildcat_reinit.h` | the guarded replay of the vendor's `ProgramClocks3` and `Init3` that the recovery worker runs, and the healthy-state snapshot it is checked against |
 | `wildcat_texcopy_probe.h` | the engine framebuffer-to-texture copy packet behind `TEXCOPY` and `SNAPSHOT` ([§11.14.6](11-textures.md#11146-the-engine-copy-into-a-texture-and-its-width-limit)) |
 | `wildcat_zs_write.h` | the host depth write behind `ZS_WRITE` ([§10](10-fragment-pipeline.md)) |
+| `wildcat_mipmap_probe.h` | the on-card mip-chain generation packet behind `MIPMAP` ([§11](11-textures.md)) |
+| `wildcat_bar_guard.h` | for the on-target test tools only: refuses to touch a mapped BAR once the driver's RAM-only `wildcat_health` report says the board is not healthy |
 | `wildcat_compat.h` | the DRM API differences between the kernels the module builds for (6.6 to 7.2) |
 
 Four of those headers are deliberately free of both Mesa and kernel
@@ -144,7 +148,7 @@ Sizing constants that bound the ABI, all from `wildcat_kms.h` **[VENDOR]**:
 | `WC_RING_SLOT_BYTES` | 256 KiB | one slot's coherent payload; 64 × 256 KiB = 16 MiB of coherent bounce |
 | `WC_DMABUF_SIZE` | 2 MiB | the single-CB bounce (command, scanout strip, texture transfer) |
 | `WC_TEX_CHUNK_TEXEL_BYTES` | `WC_DMABUF_SIZE − 0x100 − 0x200` | largest texel payload one DMA kick carries |
-| `WC_TEX_MAX_READBACK_BYTES` | the same | `TEX_READBACK` lands the whole map in one transfer |
+| `WC_TEX_MAX_READBACK_BYTES` | `WC_TEX_MAX_TEXEL_BYTES` | `TEX_READBACK` ceiling: a map larger than one bounce is received through chained DMA descriptors |
 | `WC_TEX_MAX_TEXEL_BYTES` | 2048 × 2048 × 4 = 16 MiB | `TEX_UPLOAD` ceiling: what the sampler's configuration word can describe |
 | `WC_TEX_BLOCK_BYTES_LOG2` | 11 | texture allocator block = 2048 bytes |
 | `WC_UCODE_SEGMENT_COUNT` | 13 | microcode container segments |
@@ -156,7 +160,7 @@ vertical-blanking wait **[HW]**.
 
 ### 13.2.3 Module parameters
 
-Sixty-two parameters. `0444` parameters are read at probe and cannot be changed at run time;
+Sixty-six parameters. `0444` parameters are read at probe and cannot be changed at run time;
 `0644` parameters can be changed through `/sys/module/wildcat_kms/parameters/`. A packaged
 install loads the module at boot with every parameter at its default
 ([§13.9](#139-packaging-and-deployment)).
@@ -166,6 +170,7 @@ install loads the module at boot with every parameter at its default
 | parameter | mode | default | meaning |
 |---|---|---|---|
 | `truecolor` | 0444 | 1 | 32-bpp IMAGE-plane scanout; 0 = 8-bpp RGB332 overlay fallback |
+| `dual_head` | 0444 | false | two KMS heads, one Cougar per head; 2D scanout only, software-paced vblank; refused together with `auto_recover` ([§4](04-display-and-modeset.md)) |
 | `heal` | 0444 | 1 | 8-bpp fallback only: engine identity-copy heals buf1 from buf0 |
 | `dma` | 0444 | 1 | set up the DMA engine and IRQ; 0 = PIO only |
 | `dma_ring` | 0644 | 1 | chained control-block ring, ISR-reaped; 0 = synchronous per strip |
@@ -193,8 +198,9 @@ install loads the module at boot with every parameter at its default
 | `swap_async` | 0644 | 1 | queue the display-select and let the VRT interrupt issue it; 0 blocks in the ioctl |
 | `swap_queue` | 0644 | 0 | 0 = drain and finish in the ioctl, then hold the display-select; 3 = a worker runs the finish triplet at the quiesced boundary; 1 and 2 are broken diagnostics kept for the record ([§12.4.4](12-buffers-and-presentation.md#1244-the-synchronous-poll-arm-and-the-queued-arm-that-is-off)) |
 | `target_switch_queued` | 0644 | 1 | queue a switch to a private target behind a sole, already-flushed held swap; 0 drains at every target switch |
-| `present_copy` | 0644 | 0 | serve `PRESENT_COPY` and `SCANOUT_LEASE` and advertise their feature bits ([§12.12.5](12-buffers-and-presentation.md#12125-the-scanout-lease-a-producer-draws-straight-into-the-hidden-image)) |
+| `present_copy` | 0644 | 1 | serve `PRESENT_COPY` and `SCANOUT_LEASE` and advertise their feature bits ([§12.12.5](12-buffers-and-presentation.md#12125-the-scanout-lease-a-producer-draws-straight-into-the-hidden-image)) |
 | `zs_readback_explicit` | 0644 | 1 | let the owner of an explicit target read the device-global depth/stencil store; 0 refuses it |
+| `swap_prefix` | 0644 | true | lab: send the seven-word desktop-clip frame ahead of the display-select fill; 0 omits it |
 | `swap_stream_wait`, `swap_wait_drain` | 0644 | 0 | lab: the vendor's in-stream vblank waits ([§12.4.5](12-buffers-and-presentation.md#1245-the-vendors-alternative-an-in-stream-vblank-wait)) |
 
 **Textures, engine copies and host depth:**
@@ -210,6 +216,8 @@ install loads the module at boot with every parameter at its default
 | `texcopy_ring` | 0644 | true | queue `SNAPSHOT COPY` on the ring; 0 = drain and copy synchronously |
 | `texcopy_quiet_irq` | 0644 | true | defer routed-Cougar interrupt reads while a copy and its finish may run |
 | `texcopy_witness_us` | 0644 | 20000 | how long the copy witness worker leaves a busy ring to its producers before draining it itself |
+| `tex_formats` | 0644 | true | accept the native texel formats in `TEX_ALLOC`/`TEX_UPLOAD`/`TEX_READBACK` and advertise `FEATURE2_TEXEL_FORMATS`; 0 = RGBA8 only |
+| `texenv_combine` | 0644 | true | accept `GL_COMBINE` stage words in a texture entry and advertise `FEATURE2_TEXENV_COMBINE` |
 | `zs_write` | 0644 | true | serve `ZS_WRITE` and advertise `FEATURE_ZS_WRITE` |
 | `zs_write_restore` | 0644 | false | reload Tomcat segment 12 after each `ZS_WRITE`; the default leaves the depth-write overlay resident |
 | `packed_vertex` | 0644 | true | accept the packed-colour vertex layouts and advertise `FEATURE_PACKED_VERTEX` |
@@ -243,14 +251,14 @@ Notes on the ones that matter operationally:
   run GL, and PassThrough-framed raw 2D still passes under mode 2. A plain
   `insmod` is therefore a working configuration for both 2D and 3D
   **[VENDOR]**.
-- `indirect_exec` and `present_copy` are the two production knobs a default load
-  misses. Four-sample multisampling requires `wc->indirect_exec_enabled`
-  (`wildcat_msaa_supported()`), so without it the driver advertises no 4-sample
-  FBConfigs at all; without `present_copy` a fullscreen Wayland client is composed
-  as a texture instead of leased the display
+- `indirect_exec` is the one production knob a default load misses. Four-sample
+  multisampling requires `wc->indirect_exec_enabled` (`wildcat_msaa_supported()`),
+  so without it the driver advertises no 4-sample FBConfigs at all. `present_copy`
+  defaults to 1; with it at 0 a fullscreen Wayland client is composed as a texture
+  instead of leased the display
   ([§12.12](12-buffers-and-presentation.md#1212-render-node-clients-and-a-compositor)).
-  The packaged options file sets both ([§13.9](#139-packaging-and-deployment)); the reference
-  hardware gate refuses to run unless both are set.
+  The packaged options file names both explicitly ([§13.9](#139-packaging-and-deployment));
+  the reference hardware gate refuses to run unless both are set.
 - `reqfifo_peek` and `cougar_probe` are the only two parameters that are not
   read-only in the instrument sense, and both default to 0 for that reason: the
   FIFO peek consumes the evidence it reports, and the Cougar walk writes the
@@ -285,6 +293,7 @@ loaded. Container format and segment dispatch are [§7](07-tomcat-microcode.md).
 static const struct drm_driver wildcat_drm_driver = {
 	.driver_features	= DRIVER_MODESET | DRIVER_GEM | DRIVER_ATOMIC |
 				  DRIVER_RENDER,
+	.open			= wildcat_open,
 	.postclose		= wildcat_postclose,
 	.master_drop		= wildcat_master_drop,
 	.name			= "wildcat",
@@ -333,6 +342,8 @@ node may do ([§12.12.1](12-buffers-and-presentation.md#12121-what-a-render-node
 | `DRM_IOCTL_WILDCAT_SCANOUT_LEASE` | 0x12 | `DRM_MASTER` | `drm_wildcat_scanout_lease` |
 | `DRM_IOCTL_WILDCAT_SNAPSHOT` | 0x13 | `DRM_AUTH \| DRM_RENDER_ALLOW` | `drm_wildcat_snapshot` |
 | `DRM_IOCTL_WILDCAT_ZS_WRITE` | 0x14 | `DRM_AUTH \| DRM_RENDER_ALLOW` | `drm_wildcat_zs_write` |
+| `DRM_IOCTL_WILDCAT_MIPMAP` | 0x15 | `DRM_AUTH \| DRM_RENDER_ALLOW` | `drm_wildcat_mipmap` |
+| `DRM_IOCTL_WILDCAT_X11` | 0x17 | `DRM_AUTH \| DRM_RENDER_ALLOW` | `drm_wildcat_x11` |
 
 The split is deliberate. Anything that draws into the *displayed* 2D surface or chooses what
 the display shows is master-only: the caller must own the CRTC. 3D work is open to an
@@ -484,6 +495,7 @@ The feature bits of the first word:
 | 60 | `SMOOTH_POINT_FACE` | point smoothing under a `GL_POINT` face: raster output `0xb5`, clip `0x9c`, the cull-class routine ([§9.8.6](09-geometry-engine.md#986-point-smoothing-under-a-point-face)) |
 | 61 | `PROJECTIVE_TEXCOORD` | one 2D unit's projective `(s, t, r, q)`, divided per fragment ([§8.10.4](08-command-stream.md#8104-the-four-component-coordinate-is-projective-not-two-pairs)) |
 | 62 | `LINEAR_TEXGEN` | object-linear planes and a live unit-0 texture matrix ([§9.16.3](09-geometry-engine.md#9163-planes-and-matrices)) |
+| 63 | `X11_CLIENT` | per file: this primary-node file was registered by the current X server ([§12.10.7](12-buffers-and-presentation.md#12107-x11-permission-and-snapshot-presentation-abi-1107)) |
 
 And of `features2`:
 
@@ -506,11 +518,16 @@ And of `features2`:
 | 14 | `MIPMAP_3D` | a mip chain on a 3D texture |
 | 15 | `LOD_BIAS` | the S4.4 LOD bias in a texture unit's target-mode word |
 | 16 | `TEXCOPY_TARGET` | a texture copy from the caller's own current target |
+| 17 | `MSAA8` | eight-sample native-window multisampling, bounded by the live BAR0 plan |
+| 18 | `MSAA16` | sixteen-sample native-window multisampling, bounded by the live BAR0 plan |
 | 17, 18 | `MSAA8`, `MSAA16` | 8× and 16× native-window multisampling |
 | 19 | `MSAA_ALPHA` | 4× native-window multisampling with an RGBA8 destination |
 | 20 | `TRI_STRIP_FAN` | triangle strips and fans under their own begin headers ([§9.9.7](09-geometry-engine.md#997-triangle-strips-and-fans)) |
 | 21 | `LINE_STRIP_LOOP` | line strips and loops under their own begin headers ([§9.9.8](09-geometry-engine.md#998-points-and-lines)) |
 | 22 | `POLYGON_EDGE` | the edge-flagged non-`FILL` polygon: GL edge flags and polygons longer than one packet ([§8.11.1](08-command-stream.md#8111-the-edge-flagged-polygon)) |
+| 23 | `KEEP_BUFFERING` | `TARGET` never changes the display buffering of the file that holds it ([§12.3.8](12-buffers-and-presentation.md)) |
+| 24 | `FRONT_IMAGE` | `DRM_WILDCAT_TARGET_DISPLAY_IMAGE` and `DRM_WILDCAT_READBACK_BACK`: the exclusive owner's `GL_FRONT` is the displayed image ([§12.3.9](12-buffers-and-presentation.md)) |
+| 25 | `DUAL_HEAD` | two KMS heads, one Cougar each, 2D scanout only: every private ioctl except `GET_INFO`, `GEM_CREATE` and `GEM_MMAP_OFFSET` returns `EOPNOTSUPP` |
 
 ### 13.3.3 The runtime conditions that gate each bit
 
@@ -666,8 +683,8 @@ the frame's tail time back (about 3.2 ms/frame on Quake III) **[HW]**.
 `ENABLE` alone is exclusive and file-owned: a second requester gets `-EBUSY`, and
 the mode reverts to the module-parameter default when the owner closes the
 device, so a crashed client cannot leave the display double-buffered under the 2D
-path. `ENABLE|HIDDEN` is not exclusive: up to `WC3D_HIDDEN_DRAW_FILES`
-(8) files may hold it, it never suppresses the 2D scanout path, and a `SWAP` from
+path. `ENABLE|HIDDEN` is not exclusive: any number
+of files may hold it, it never suppresses the 2D scanout path, and a `SWAP` from
 such a file is only the render-finished boundary — the display image is never
 changed by it. See [§13.8](#138-how-the-three-fit-together) for why hidden draw
 exists.
@@ -721,6 +738,11 @@ are [§8](08-command-stream.md); the classes are:
 | 30 | `PRIM_POLYGON` | native `GL_POLYGON` |
 | 31 | `PRIM_QUADS_ATTR` | the per-attribute stream under the quads' header (two units on a filled quad list) |
 | 32 | `PRIM_QUAD_STRIP_ATTR` | the per-attribute stream under the quad strip's header |
+| 33 | `PRIM_TRIANGLE_STRIP` | native triangle strip, framed like a triangle list: 3 to 511 vertices ([§9.9.7](09-geometry-engine.md#997-triangle-strips-and-fans)) |
+| 34 | `PRIM_TRIANGLE_FAN` | native triangle fan, the same framing |
+| 35 | `PRIM_LINE_STRIP` | native line strip ([§9.9.8](09-geometry-engine.md#998-points-and-lines)) |
+| 36 | `PRIM_LINE_LOOP` | native line loop; one longer than a packet is the client's to send as strips |
+| 37 | `PRIM_POLYGON_EDGE` | the edge-flagged non-`FILL` polygon ([§8.11.1](08-command-stream.md#8111-the-edge-flagged-polygon)) |
 
 Classes 7, 9 and 10 are permanently reserved so a bring-up client that tries to
 submit its own system block, render-context select or BDU load fails closed.
@@ -731,12 +753,19 @@ submit its own system block, render-context select or BDU load fails closed.
 one kernel-owned offscreen reservation. No address, handle or command word
 crosses: `OFFSCREEN` chooses width and height and the kernel derives pitch and
 base. Selection is file-owned and globally exclusive; closing the owner or
-binding `DISPLAY` restores the live single-buffer display target, and a client
-must disable double buffering before selecting `OFFSCREEN`.
+binding `DISPLAY` returns it to the display target. A bind never changes the
+display buffering of the file that holds it: the exclusive double-buffer owner
+and a hidden-image holder keep their buffering across an `OFFSCREEN` excursion
+([§12.3.8](12-buffers-and-presentation.md)). `DISPLAY_IMAGE` (width and height
+zero) changes no binding: it names which display image the exclusive owner's
+draws, clears, copies and plain readbacks go to — the displayed one with
+`DRM_WILDCAT_TARGET_FRONT`, otherwise the drawn one
+([§12.3.9](12-buffers-and-presentation.md)).
 
-**MSAA** owns or releases the native-window four-sample store and
-resolver: `samples` is 4 to enable and 0 to disable, every other field fixed
-zero. The kernel derives every address from the high tail of BAR0 and restores
+**MSAA** owns or releases the native-window multisample store and
+resolver: `samples` is 4, 8 or 16 to enable and 0 to disable, every other field fixed
+zero. Eight and sixteen samples are accepted only while the store fits BAR0 in the live
+mode ([§10.15.5](10-fragment-pipeline.md)). The kernel derives every address from the high tail of BAR0 and restores
 all saved routing on release or file close.
 
 **CLEAR** is a kernel-built full-drawable
@@ -771,6 +800,21 @@ may load only a band of rows (`y`, `rows`) or a rectangle with a source row stri
 height word `rows << 16 | y` and the columns as its width word `cols << 16 | x`. A client
 built before those fields declares the shorter `size` and gets zero for all of them.
 Details are [§11](11-textures.md).
+
+**MIPMAP** generates a complete 2D RGBA8 mip chain from level 0 on the card. The
+caller passes the level-0 extent, the level count (at most 12) and the texture address
+of every level; each address must name one of the caller's own maps with the expected
+extent, and an unsupported shape returns `EINVAL` before any engine submission
+([§11](11-textures.md)).
+
+**X11** is how an X server authorises its direct-rendering clients. `REGISTER`,
+`GRANT` and `REVOKE` are current-master-only: `REGISTER` names an open primary-node fd
+in the server's own fd table and returns a cookie that is never reused; `GRANT` lets
+that file request exclusive double buffering (it does not enable it); `REVOKE` stops an
+existing exclusive owner synchronously. `QUERY` reports only the calling file's
+`REGISTERED`/`GRANTED`/`EXCLUSIVE` flags. Master loss, master close and client close
+revoke the permission
+([§12.10.7](12-buffers-and-presentation.md#12107-x11-permission-and-snapshot-presentation-abi-1107)).
 
 **READBACK** returns a rectangle of the 3D render target to host memory: flag
 zero serves the colour target (canonical XRGB8888, or ARGB8888 when destination
@@ -904,8 +948,8 @@ rejected for a reason that is not a malformed stream.
 
 ## 13.5 Instruments: the debugfs files
 
-Eight files under `/sys/kernel/debug/dri/N/`, registered from
-`wildcat_debugfs_list[]`:
+Twelve files under `/sys/kernel/debug/dri/N/` are registered from
+`wildcat_debugfs_list[]`, and `wildcat_two_pipe.c` adds one more of its own:
 
 | file | reports |
 |---|---|
@@ -917,6 +961,11 @@ Eight files under `/sys/kernel/debug/dri/N/`, registered from
 | `wildcat_texcopy_probe` | one engine framebuffer-to-texture copy into a private 128×128 allocation (needs `texcopy_probe=1`) |
 | `wildcat_zswrite_probe` | the host depth write against the display target's depth plane, swapping the Tomcat overlay at run time (needs `zswrite_probe=1`) |
 | `wildcat_thermal_probe` | the LM75 channel and its interrupt arming |
+| `wildcat_display` | a stable snapshot of the display registers, taken under the same producer exclusion as a gamma load; reads only registers already known to be safe and changes no routing |
+| `wildcat_health` | RAM-only status for tools that hold a user BAR mapping: it reads no register and queues no recovery, so it is safe after a wedge |
+| `wildcat_dmatrace` | the DMA event trace kept in memory, and the copy frozen at a wedge; RAM only |
+| `wildcat_head1_edid` | head 1's raw EDID (block 0 and its first extension) over the read-only head-1 DDC adapter; `ENXIO` when no display is present there |
+| `wildcat_heads` (with `dual_head=1`) | the two heads' state; without `dual_head` the same slot is `wildcat_two_pipe`, a lab file that switches the board between the one-pipe and two-pipe topologies |
 
 Design notes worth carrying to another OS:
 
@@ -1468,6 +1517,17 @@ spelling (`0`/`false`/`no` off).
 | `WILDCAT_TEX_SLOTS` | 1024 | resident texture slots, clamped to `WILDCAT_TEX_CACHE_SLOTS`; `=1` reproduces the pre-pool single-slot behaviour |
 | `WILDCAT_CS_ARENA_KB` | 1024 | arena size, clamped between one maximal stream and 1 MiB |
 | `WILDCAT_PACKED_VERTEX` | 2 | 0 = float vertex layouts, 1 = pack only the colour, 2 = also the xy position |
+| `WILDCAT_TEXEL_FORMATS` | `0xfe` | mask of the native texel formats a texture may be stored in besides RGBA8 (bit n allows format n); 0 = RGBA8 only |
+| `WILDCAT_TEXENV_COMBINE` | on | the `GL_COMBINE` environment on the engine |
+| `WILDCAT_TWO_UNIT_MIPMAP` | on | a mip chain on each unit of a two-unit draw; 0 binds level 0 alone there |
+| `WILDCAT_MIPMAP_3D` | on | a mip chain on a 3D texture; 0 keeps the base level and diverts such draws |
+| `WILDCAT_LOD_BIAS` | on | the texture LOD bias on the engine; 0 diverts draws a bias would change |
+| `WILDCAT_ENGINE_COPYTEX` | on | a copy from the current target into a texture by the engine copy |
+| `WILDCAT_COPY_TRANSLATE` | on | an unscaled colour copy between two ordinary resources by CPU format translation; 0 keeps softpipe's blitter |
+| `WILDCAT_PARTIAL_PRESENT` | on | pass the snapshot serial with a damage copy so the kernel may copy only the damaged region ([§12.15](12-buffers-and-presentation.md)); 0 always copies the whole buffer |
+| `WILDCAT_CS_INPLACE` | on | submit the stream from where it was built; 0 copies it into the arena first |
+| `WILDCAT_CULL_BASE_LEGACY` | off | 1 = the per-face cull pair keyed on the texture alone, with no live pair for a single 3D or cube unit ([§9.6.4](09-geometry-engine.md)) |
+| `WILDCAT_HW_FLAT_CORNER` | 2 | which corner (0..2) of each emitted triangle the packer rotates the provoking vertex to under the Cougar flat-shade bit; a measuring override |
 | `WILDCAT_TEXENV_ADD`, `WILDCAT_TEXENV_DECAL` | on | the `GL_ADD` and `GL_DECAL` environments; 0 diverts them again |
 | `WILDCAT_TEX_ROWS`, `WILDCAT_TEX_RECT` | on | partial texture uploads by row band and by rectangle |
 | `WILDCAT_TEX_REAP_UNUSED` | on | after each flush, free the native allocation of a texture whose only owner left is the residency cache; a long-lived compositor otherwise starves other files of texture memory |
@@ -1975,8 +2035,9 @@ driver soft-fails without it. Mesa has **no runtime dependency** on the module: 
 installed uAPI header, a change to the kernel ABI must be packaged and installed *before*
 they are rebuilt.
 
-**Module options.** `xvr-1200-dkms` installs `/etc/modprobe.d/wildcat.conf`, which turns on
-the two production knobs a default load misses ([§13.2.3](#1323-module-parameters)):
+**Module options.** `xvr-1200-dkms` installs `/etc/modprobe.d/wildcat.conf`, which pins
+the two production settings, of which only `indirect_exec` differs from the built-in default
+([§13.2.3](#1323-module-parameters)):
 
 ```
 options wildcat_kms indirect_exec=1 present_copy=1

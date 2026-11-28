@@ -541,16 +541,24 @@ rectangle, and below the `FB_INVALID` base**; anything else reads all-ones and d
 a bus error, and moving a descriptor moves the decode immediately with no strobe
 ([§1.5.2](01-hardware-overview.md#152-cpu-decode-through-bar0-follows-the-descriptors)) **[HW]**. So
 the CPU reaches the planes the mode-set programs (image, overlay, depth, stencil) and nothing else —
-not the private 3D reservation, and never texture memory. The reference mode admission caps the
-host-touched planes at 30 MiB:
+not the private 3D reservation, and never texture memory. The reference mode admission lays the
+plane ladder out — each plane's bytes per pixel times the power-of-two-pitch pixel count, each
+rounded up to 4 KiB — and requires it, plus one more pixel count, to fit the framebuffer aperture:
 
 ```c
-	if (10ull * bytes > WC_VRAM_CPU)	/* IMG0+IMG1+OVL0+OVL1 */
+	static const u8 spans[] = { 4, 4, 1, 1, 4, 1 };
+	...
+	stride = 1u << order_base_2(mode->hdisplay);
+	bytes = stride * mode->vdisplay;
+	...
+	for (i = 0; i < ARRAY_SIZE(spans); i++)
+		end = ALIGN(end + (u64)spans[i] * bytes, SZ_4K);
+	if (end + bytes > vram)
 		return MODE_MEM;
 ```
 
-That is stricter than the hardware: the limit is the `FB_INVALID` base, wherever the mode-set puts
-it, and the 30 MiB cap bites only above 2048×1536.
+With two Cougars on one head it additionally requires that the 3D target for the mode can be
+planned, single- and double-buffered.
 
 ### 14.5.6 Display power states
 

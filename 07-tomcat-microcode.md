@@ -10,8 +10,7 @@ the command-word vocabulary (packet header, PassThrough envelope, bank loads) fr
 [chapter 9](09-geometry-engine.md); this chapter is only about getting it into the machine and
 choosing which of its routines runs.
 
-Evidence tags: **[HW]** measured on an XVR-1200, **[VENDOR]** derived from the vendor drivers'
-disassembly (the vendor function or table is named), **[INFERRED]** consistent with evidence but not
+Evidence tags: **[HW]** measured on an XVR-1200, **[VENDOR]** what a vendor driver does (the vendor function or table is named), **[INFERRED]** consistent with evidence but not
 proven. An offset with no vendor name stays numeric.
 
 ---
@@ -28,13 +27,15 @@ containers: the instruction is 32 bytes, the sequencer action occupies the low t
 first 32-bit word, and bits 16..27 of that same word are a 12-bit absolute branch target into the
 control store (verified by pairing instructions between two builds on their host-invariant words
 and then testing every candidate bit position, [§7.10.2](#7102-host-relocation-is-confined-to-the-first-instruction-word),
-and by the producer/consumer pair in [§7.9](#79-the-vertex-routine-dispatch-table)). Everything else —
-arithmetic opcodes, condition codes, scratch addressing, the datapath field placement — is
-undecoded, and **no self-authored Tomcat instruction has ever executed on this hardware**
-**[INFERRED]**. Every instruction any driver has ever placed in the control store is a vendor
-instruction — uploaded verbatim from a shipped image, or copied unchanged from one control-store
-line to another by the dispatch patch of
-[§7.9.3](#793-the-five-reserved-slots-and-the-live-instruction-patch).
+and by the producer/consumer pair in [§7.9](#79-the-vertex-routine-dispatch-table)). The sequencer
+half is measured on the hardware: vendor instructions with host-rewritten control fields
+(branch target, sequencer action, condition select) executed from dispatch lines and from the free
+control store, and behaved as [§7.10.3](#7103-the-sequencer-fields-measured-on-hardware) records
+**[HW]**. Everything else — arithmetic opcodes, what each condition tests, scratch addressing, the
+datapath field placement — is undecoded, and **no host-authored datapath field has ever executed on
+this hardware**. Every instruction a driver places in the control store is a vendor instruction —
+uploaded verbatim from a shipped image, or copied unchanged from one control-store line to another
+by the dispatch patch of [§7.9.3](#793-the-five-reserved-slots-and-the-live-instruction-patch).
 Documenting a half-decoded encoding would invite exactly the experiment that cannot be run safely: a
 wrong instruction stalls the sequencer, and a stalled sequencer on this platform is unrecoverable in
 software and poisons the register aperture ([§7.13](#713-failure-modes-and-safety-rules)). A driver
@@ -466,7 +467,7 @@ Frame-word field layout, as every producer builds it:
 The reference driver names the sync prefix in `drm-wildcat/wildcat_cougar_regs.h`:
 
 ```c
-#define WC_TC_LOAD_WCS_SYNC			0x13c00001u	/* LoadWCSSync, sub-opcode 0x13c (TSV) */
+#define WC_TC_LOAD_WCS_SYNC			0x13c00001u	/* sub-opcode 0x13c */
 ```
 
 Segment 0 is sent **without** the prefix; every other segment is sent with it. The vendor's
@@ -528,7 +529,7 @@ wrapper these are the 29 words that precede the inner header. Read from the Sola
 
 The block is self-framing: word 0's low count field is `0x1c` = 28, and exactly 28 payload words
 follow. Those 29 words are **byte-identical** to the 3Dlabs kernel's driver-resident `TC3Constants`
-array, which `TCLoadConstants` submits with `dwImmWordCount = 0x1d`: the two vendors send the same
+array, which `TCLoadConstants` submits as `0x1d` immediate words: the two vendors send the same
 init sequence, packaged in-file on Solaris and in-driver on Linux **[VENDOR]**. Beyond the
 self-framing, the block is **not decoded**; the one recognisable value inside it is `0x00000f80` at
 index 25, which is the group-A window address, and even that is recorded rather than interpreted.
@@ -838,7 +839,7 @@ Overlay selection is driven from the GL client and executed by the kernel **[VEN
    replaced while commands that use it are still queued — then re-arms the flag and re-zeroes **all
    three** entries before recording the new id, discarding any request the other window had
    accumulated in this submission.
-2. `__TCFlushBuffer` fills the submit record: `pSegmentIds` is the array pointer if the flag is set,
+2. `__TCFlushBuffer` fills the submit record: its segment-id pointer is the array pointer if the flag is set,
    otherwise `NULL`. A null pointer means "change neither window".
 3. `__TCResetRequestBuffer` clears the flag after submission. It does not erase instruction RAM; the
    kernel separately remembers what it last loaded.
@@ -874,6 +875,13 @@ window is a dispatch table **[VENDOR]**:
 - lines **0..63** are dispatch **bank A**;
 - lines **64..127** are dispatch **bank B**;
 - routine *id* selects line *id* in bank A and line *id + 64* in bank B.
+
+Direct draws execute **both** banks. Retargeting routine `0x10`'s bank-B line (line 80) changes what
+a one-triangle draw under id `0x10` puts on the screen, and restoring the line restores the picture
+**[HW]** ([§7.10.3](#7103-the-sequencer-fields-measured-on-hardware)). Because each of those draws
+held one triangle, bank B runs *within* a primitive. Which vertices run which bank is not proven;
+bank A for a primitive's first vertex and bank B for the vertices after it is the reading that fits
+the measurements **[INFERRED]**.
 
 ### 7.9.2 The six-bit routine id and the vertex execution word
 
@@ -1215,6 +1223,37 @@ This is the one ISA fact a driver author may actually need: it is why two builds
 can differ in hundreds of instructions and still be the same program, and why a diff of two
 containers must mask that field before it means anything.
 
+### 7.10.3 The sequencer fields, measured on hardware
+
+Below, `V[i:j]` is a bit range of the instruction read as one 256-bit little-endian integer, with
+word 0 lowest (`V[0:31]` is word 0). The measurements uploaded single control-store lines between
+draws with the geometry program resident and compared the pictures of fixed one-triangle draws.
+Routine `0x1b` culls the clockwise triangle, and routine `0x10` entered through `0x1b`'s dispatch
+line draws nothing. Each written line was vendor instruction bytes with only the field under test
+changed. The upload facility is a lab tool outside the reference driver.
+[Evidence](../findings/isa_rediscovery/E2_isa_lab_2026-11-14.md), §7.4–7.7.
+
+| Field | Measured behaviour |
+|---|---|
+| `V[16:27]` | **The absolute branch target.** Changing this field alone — at a dispatch line, and at free-store lines nothing had executed before — switches which routine runs, reversibly. A jump to a free line that jumps again chains **[HW]**. |
+| free store `0xe8c`..`0xe8e` | Instructions written there execute **[HW]**. |
+| the vendor pure jump | `w0 = target << 16 \| 0x0001` with the canonical filler in words 1..7 (`00000000 4cc00000 00000000 88883c80 0f048888 0000000e 00000000`) is taken at dispatch entry **[HW]**. |
+| `V[0:2]` = 1 | Branches whatever `V[3:6]` and `V[7]` say: all 32 combinations **[HW]**. |
+| `V[0:2]` = 4 | Does not branch: execution continues at the next line **[HW]**. |
+| `V[0:2]` = 5 | **Conditional**; `V[3:6]` selects the predicate. With one fixed word in one context, condition 10 was always taken; 0, 1, 2, 6, 9, 11 and 12 never; 3, 4, 5, 7, 8, 13, 14 and 15 on some vertices only. Condition 1 was mixed in one run and never taken in another, so the predicates read dynamic state. Condition 0 does not mean "always" under action 5 **[HW]**. |
+| `V[7]` | **Not** a plain invert under action 5: condition 0 with `V[7]` set was still not taken, and condition 1 with `V[7]` set hung the engine **[HW]**. Meaning unknown. |
+| bank B | Executed by direct draws ([§7.9.1](#791-segment-0-lines-0127-are-two-dispatch-banks)) **[HW]**. |
+
+Control-field edits are as dangerous as any other instruction write. Two of the measured changes hung
+the engine, and each was cleared by a reboot. One was action 5 with condition 1 and `V[7]` set.
+The other was routine `0x10` entered through `0x1b`'s dispatch line for a **two**-triangle packet;
+one-triangle draws stayed healthy, which is consistent with the bank-B reading of §7.9.1
+**[INFERRED]**.
+
+Still undecoded: the predicate each condition value tests, `V[7]`, and the whole datapath (words
+1..7 and the rest of word 0). Every use of the instruction set beyond moving control flow needs
+arithmetic, so no GL feature and no custom vertex function can come from it yet.
+
 ---
 
 ## 7.11 2D and 3D under one resident program
@@ -1331,12 +1370,13 @@ Anything that writes instruction RAM is the most dangerous class of operation on
   answering, not an error code.
 - **Keep uploads synchronous and ordered.** Each chunk must complete before the next is issued; a
   partially applied instruction-RAM write has no defined state and no way to be read back.
-- **Do not attempt to author instructions.** The free control store **above** segment 0 is about 116
+- **Do not author instructions in a driver** — not even control fields, two of which hung the engine
+  when measured ([§7.10.3](#7103-the-sequencer-fields-measured-on-hardware)). The free control store **above** segment 0 is about 116
   lines (`0xe8c`..`0xeff` for the format-2 container, 111 lines for the format-3 one,
   [§7.4.1](#741-addressing-is-an-instruction-index)), or up to 256 more only by evicting the overlay
   windows — which is a
   compatibility loss, since one vendor makes an overlay resident before declaring readiness. Space
-  is not the blocker; the undecoded instruction set and the absence of any recovery path are
+  is not the blocker; the undecoded datapath and the absence of any recovery path are
   ([§7.1](#71-scope-the-container-and-the-protocol-not-the-instruction-set)).
 
 ---
@@ -1356,35 +1396,34 @@ The Solaris cold load of segment 12 is kept only for fidelity with the vendor's 
    suggests the store is lost — and the reference driver has no resume path. Assume it is lost and
    reload the container ([§7.7.3](#773-cleanup-suspend-and-reset)).
 2. **Whether the 25-word point table is needed in a single-sample configuration.** Both vendors
-   send it and no container carries it. In handoff 13 (2026-11-04), `point_table=0`
+   send it and no container carries it. A load without it
    survives reload and vendor recovery; native POINT, smooth POINT and quad-POINT
    oracles pass (0/147 differing smooth-reference pixels). Neither boundary proves
    the constant store was empty. Keep sending it until an empty-store trial is possible.
 3. **Whether the vendor's four-rung idle handshake is required before writing instruction RAM**, or
    a drained DMA queue suffices; and what `PY_GRFSTAT` bit `0x8000` reports. The reference loader's
    shorter sequence has never failed ([§7.6.7](#767-the-idle-handshake-before-writing-instruction-ram)).
-   Handoff 13's withdrawn lab `ucode_idle=1` ladder returned 0 before both bootstrap
+   A trial of the vendor ladder returned 0 before both bootstrap
    segments, and its twelve fresh-row RGB checks pass, as with the shorter
-   default. This records one idle control for each form; it does not answer a live overwrite
+   default. That is one idle control for each form; it does not answer a live overwrite
    or name bit 0x8000.
 4. **Why the first few raw 2D packets after a geometry load are dropped**, in a land–drop–land
    pattern; prime past it with blind writes ([§7.6.8](#768-what-verification-is-possible)).
-   The 2026-11-04 fresh-row, per-load-pattern probe matches all twelve initial
+   A fresh-row, per-load-pattern probe matches all twelve initial
    RGB values in every fence/delay control and after recovery's display restore.
-   Count versus time remains unclassified; see §5.15.3 and
-   [handoff 13](../findings/final_push/13_execution_2026-11-04.md).
-   All new loader/warmup parameters were withdrawn after shutdown hangs;
-   the current source retains the accepted table and loader behavior.
+   Count versus time remains unclassified; see §5.15.3.
 5. **The imaging overlays.** What each of segments 1..11 computes, and how the
    `pixelRequestCommand` fields that select one are encoded
    ([§7.4.3](#743-what-the-overlays-are-for-and-the-two-host-selector-tables)). Needed only by a
    driver that wants the vendor's imaging and pixel-transfer paths; the reference stack never
    enters an overlay.
 
-**Instruction-level questions, deliberately out of scope until the instruction set has been
-validated on hardware** ([§7.1](#71-scope-the-container-and-the-protocol-not-the-instruction-set)):
+**Instruction-level questions, deliberately out of scope until the datapath has been validated on
+hardware** (the sequencer fields are, [§7.10.3](#7103-the-sequencer-fields-measured-on-hardware);
+[§7.1](#71-scope-the-container-and-the-protocol-not-the-instruction-set)):
 what the 24 unentered dispatch slots (21 distinct routines) do; what the one differing instruction
-at control-store line `0x194` encodes; what the bank-B template instruction does for each routine id;
+at control-store line `0x194` encodes; what the bank-B instruction does for each routine id (that
+direct draws execute bank B is proven, [§7.9.1](#791-segment-0-lines-0127-are-two-dispatch-banks));
 whether a microcode routine can write a rasterizer register per primitive; whether the five reserved
 dispatch holes per bank could be widened; the semantics of the 29 container init words beyond word
 0's self-framing and the group-A address; the expansion of the `LoadWCS` / `Load WCS Sync`

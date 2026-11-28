@@ -10,8 +10,7 @@ the aperture and endianness model of [chapter 1](01-hardware-overview.md) and th
 the DMA engine it arms is [chapter 6](06-dma-and-memory.md), and the microcode it uploads is
 [chapter 7](07-tomcat-microcode.md).
 
-Evidence tags: **[HW]** measured on an XVR-1200, **[VENDOR]** derived from the vendor drivers'
-disassembly (the vendor function is named), **[INFERRED]** consistent with the evidence but not
+Evidence tags: **[HW]** measured on an XVR-1200, **[VENDOR]** what a vendor driver does (the vendor function is named), **[INFERRED]** consistent with the evidence but not
 proven. An offset with no vendor name stays numeric.
 
 Four vendor binaries are cited throughout this chapter: the Solaris `jfb` kernel driver, and the
@@ -172,17 +171,16 @@ the one device id it binds:
 
 Inside BAR1 the vendor maps **five** sub-windows rather than the whole block **[VENDOR]**:
 
-| BAR1 offset | Length | Vendor pointer | Note |
+| BAR1 offset | Length | Mapping | Note |
 |---|---|---|---|
 | `0x00000` | `0x02000` | (unnamed) | mapped, but used only as a virtual-address→page-frame source for `mmap`; no register is read through it |
-| `0x02000` | `0x0c000` | `pCougarRegs` | Python, Tomcat, GPIO, straps and the Cougar block |
-| `0x08000` | `0x00400` | `pDisplayRegs` | the routed display window, mapped a second time on its own |
-| `0x0a000` | `0x00400` | `pDirectAccessRegs` | an alias of the display window, for reads and writes |
-| `0x10000` | `0x10000` | `pFruConfigRegs` | the FCode PROM aperture ([§3.6](#36-fru-and-factory-data-in-the-fcode-prom)) |
+| `0x02000` | `0x0c000` | general registers | Python, Tomcat, GPIO, straps and the Cougar block |
+| `0x08000` | `0x00400` | display registers | the routed display window, mapped a second time on its own |
+| `0x0a000` | `0x00400` | direct-access registers | an alias of the display window, for reads and writes |
+| `0x10000` | `0x10000` | FRU configuration | the FCode PROM aperture ([§3.6](#36-fru-and-factory-data-in-the-fcode-prom)) |
 
-The full decode of the two `0x400` windows is [§2.2.2](02-register-map.md). Every offset quoted out
-of that disassembly as `pCougarRegs + X` is BAR1 `0x2000 + X`; this is the single commonest
-transcription error when reading the vendor code.
+The full decode of the two `0x400` windows is [§2.2.2](02-register-map.md). An offset X into the general-register mapping is BAR1 `0x2000 + X`; forgetting the base is the
+single commonest transcription error when reading the vendor code.
 
 ### 3.3.3 Decoding a fault address back to a BAR1 offset
 
@@ -591,7 +589,7 @@ read back what I wrote?" check can never pass ([§3.5.3](#353-directburst-memory
 this board's header selects and the values its configuration decoder computes from that header. The
 reference driver's in-place recovery ([§3.7.6](#376-warm-re-initialisation-and-in-place-recovery))
 runs this sequence on the reference board, through guarded accessors, and the board comes back
-working — which is what proves the transcript, not just the decompilation **[VENDOR]** +
+working — which is what proves the transcript **[VENDOR]** +
 **[HW]**. "RMW" is a read-modify-write; "cfg" is PCI configuration space.
 
 | # | Access | Value on this board, and the header field behind it |
@@ -1532,7 +1530,6 @@ A third, unknown member could still hold the group up. Acknowledging a level-dri
 masking it would livelock the line, and the kernel's spurious-interrupt watchdog cannot save the
 machine, because the handler legitimately claims every pass. So after 32 consecutive passes with
 neither leaf set, the driver gives the source up and reverts to polling, saying so in the log.
-Evidence: `findings/phase6_kms/connect_leaf_2026-11-08.md`, `h11_hotplug_2026-11-03.log`.
 
 ### 3.10.8 The forced-trip instrument
 
@@ -1988,10 +1985,9 @@ When it does happen:
    has never been tried. Model it on the warm re-init, not on the vendor's suspend pair
    ([§3.7.5](#375-the-suspendresume-pair-and-its-restore-holes)), and reload the microcode on
    resume.
-   **Platform check, 2026-11-04:** this Blade's kernel has CONFIG_PM disabled
-   and no `/sys/power/state`; SPARC also supplies no ARCH_SUSPEND_POSSIBLE
-   backend for `rtcwake -m mem`. That acceptance is unavailable. No PM
-   callbacks or boot changes were added; warm recovery is not suspend proof.
+   The reference host cannot test it: its kernel has `CONFIG_PM` disabled and no
+   `/sys/power/state`, and sparc64 supplies no suspend backend. Warm recovery is not
+   suspend proof.
 2. **Whether every poisoned-aperture wedge is cleared by a warm reboot.** One was. Keep the
    breadcrumb refusal, and power-cycle if the mark survives a reboot.
 3. **A cold start on a host whose firmware did not initialise the board.** Everything in this

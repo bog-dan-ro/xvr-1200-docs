@@ -112,7 +112,7 @@ device unless it is exactly `0x20000` **[VENDOR]**, and the userland reader maps
 #define BAR1_LEN 0x20000
 ```
 
-The RHEL3 DDX maps only the low 64 KiB (`dwMmioRegionSize = 0x10000`) — it has no use for the PROM
+The RHEL3 DDX maps only the low 64 KiB (a region size of `0x10000`) — it has no use for the PROM
 window above it **[VENDOR]**.
 
 ### 2.2.2 The vendor's five register windows
@@ -122,19 +122,19 @@ window above it **[VENDOR]**.
 | BAR1 offset | Length | Vendor pointer | Purpose |
 |---|---|---|---|
 | `0x00000` | `0x02000` | (unnamed) | mapped, then used **only** as a virtual-address→PFN source for `mmap`; no register is read through it |
-| `0x02000` | `0x0c000` | `pCougarRegs` | the general register window: Python, Tomcat, GPIO, straps, and the Cougar block |
-| `0x08000` | `0x00400` | `pDisplayRegs` | the routed Cougar display window, mapped a second time on its own |
-| `0x0a000` | `0x00400` | `pDirectAccessRegs` | an alias of the display window (see §2.2.3) |
-| `0x10000` | `0x10000` | `pFruConfigRegs` | the FCode PROM aperture: the board header copy at BAR1 `0x1f1a0`, the DDR-timing table the vendor installs at `0x1f200`, and the `0x800`-byte FRUID container at `0x1f400` — three adjacent objects, all read on this board ([§1.9.2](01-hardware-overview.md), [§3.6.3](03-probe-init-and-safety.md)) **[HW]** |
+| `0x02000` | `0x0c000` | general registers | the general register window: Python, Tomcat, GPIO, straps, and the Cougar block |
+| `0x08000` | `0x00400` | display registers | the routed Cougar display window, mapped a second time on its own |
+| `0x0a000` | `0x00400` | direct-access registers | an alias of the display window (see §2.2.3) |
+| `0x10000` | `0x10000` | FRU configuration | the FCode PROM aperture: the board header copy at BAR1 `0x1f1a0`, the DDR-timing table the vendor installs at `0x1f200`, and the `0x800`-byte FRUID container at `0x1f400` — three adjacent objects, all read on this board ([§1.9.2](01-hardware-overview.md), [§3.6.3](03-probe-init-and-safety.md)) **[HW]** |
 
 All five register windows are mapped with the same byte-swapped little-endian access attribute,
 while the framebuffer and DVMA apertures use two *different*, non-swapping attributes — the
 distinction that becomes `readl`/`writel` for registers and raw big-endian access for the
 framebuffer on a big-endian host **[VENDOR]**. See [§1.7](01-hardware-overview.md).
 
-Because `pCougarRegs` is BAR1 + `0x2000`, a Solaris `pCougarRegs[N]` is BAR1 byte `0x2000 + 4N`, and
+Because the general-register mapping is BAR1 + `0x2000`, word N of it in the Solaris driver is BAR1 byte `0x2000 + 4N`, and
 a Python word index is `N + 0x800`. This is pinned three independent ways: the mapping offsets, the
-`jfb_display_regs` struct layout (`dwControlStatus` at struct offset 68 inside a window based at
+Solaris display-register layout (the control/status word at offset 68 inside a window based at
 `0x8000` ⇒ BAR1 `0x8044`, which is exactly where the RHEL3 kernel's ISR forms its address), and the
 constant `0x8e000000` written to the same register by both drivers **[VENDOR]**.
 
@@ -159,7 +159,7 @@ routings; under the routing that selects only the second Cougar exactly one regi
 **[HW]**. Writes alias as well: `CG_CURSORPOS` written through `0xa0b0`, and separately through
 `0xb0b0`, read back through `0x80b0` as written **[HW]**. The vendor uses the write alias too: the
 Solaris driver's `jfb_video_init` clears the four multisample-link banks through `0xa000` on every
-mode-set (`pDirectAccessRegs[0x18]`/`[0x19]`/`[0x56]`/`[0x57]` = BAR1
+mode-set (direct-access words `0x18`/`0x19`/`0x56`/`0x57` = BAR1
 `0xa060`/`0xa064`/`0xa158`/`0xa15c`, written under the resting routing), and its attach path clears
 `[0x4f]` = `0xa13c` as well. Those stores and the mapping call are the complete use of the window in
 that binary; no vendor binary references `0xb000` at all **[VENDOR]**. Why the block decodes at
@@ -622,7 +622,7 @@ including the fields this chapter does not use, is [§1.9.1](01-hardware-overvie
 ```c
 /* Board config-header straps (byte reads; DetermineConfiguration3) */
 #define WC_STRAP_NCOUGARS	0x32a4	/* & 0xf = total cougar count */
-#define WC_STRAP_CLKGENC0	0x32b2	/* clkgen C0 MHz; SelectedClkGenCFreqTimes2 = *2 */
+#define WC_STRAP_CLKGENC0	0x32b2	/* clkgen C0 MHz; the selected frequency is this * 2 */
 #define WC_STRAP_FLAGS		0x32b9	/* bit2: VTG bit18; bit4: shared PLL bank; bit7: suppress 1-cougar VCC bit1 */
 #define WC_STRAP_VRAM		0x32d0	/* VRAM size in 16MB units */
 #define WC_STRAP_TEXMEM		0x32e0	/* (v >> 2) & 0xf -> texture memory size */
@@ -788,7 +788,9 @@ with three named registers **[VENDOR]**:
 
 `TC_CSR` bits, from `WCReadProcStatus` **[VENDOR]**: `0x4` idle, `0x100` REQ error, `0x200` CRS
 error, `0x1000` `PROC_ERR_0`, `0x2000` `PROC_ERR_1`. On this board `0x4010` reads `0x00000c05` —
-read twice, identically **[HW]** (`drm-wildcat/wildcat_regs.h`):
+read twice, identically **[HW]** (`drm-wildcat/wildcat_regs.h`). After a geometry-engine stall both
+units read `0x00000511` — REQ error, not idle — with the same `LAST_VAL_HDR` on both
+([§5.14.3](05-2d-engine.md#5143-when-the-restore-runs)) **[HW]**:
 
 ```c
 #define WC_TC_STAT		0x4010
@@ -1079,7 +1081,7 @@ kernel dump's spelling; a blank means the register has **no vendor name** and st
 | `0x2058` | `0x8160` | — | — | `0x60f6c6a7` | a board-header value installed at machine start; **unnamed** |
 | `0x2059` | `0x8164` | `CG_MVDRAWSTAT` | `WC_CG_DRAW_STAT` | `0x00000000` | §2.11.4 |
 | `0x205a`–`0x205c` | `0x8168`–`0x8170` | — | — | — | no vendor name, no producer, never read on this board |
-| `0x205d`–`0x205f` | `0x8174`–`0x817c` | *(status dump only)* | — | — | the three readback registers, §2.11.6; guarded idle reads stable on 2026-11-04 |
+| `0x205d`–`0x205f` | `0x8174`–`0x817c` | *(status dump only)* | — | — | the three readback registers, §2.11.6; guarded idle reads are stable |
 | `0x2060` | `0x8180` | — | — | `0x040e0002` | board-header value; **unnamed** |
 | `0x2061`–`0x2063` | `0x8184`–`0x818c` | — | — | — | no vendor name, no producer, never read on this board |
 | `0x2064` | `0x8190` | — | — | `0x16131412` | DDR timing word selected from the PROM table; **unnamed** |
@@ -1781,15 +1783,13 @@ board. Anything not listed here has never been read.
 | Alias probe | `+0x40` and `+0x5c` at `0x400` steps across `0x8000`–`0xbfff`, plus `0xc000`, `0xe000`, `0x10000`, `0x18000` |
 | PROM window | `0x1f200`–`0x1f22f` (DDR table), `0x1f400`–`0x1f40f` (FRUID header), `0x1fb33`–`0x1fbdf` (the ManR record) — all byte-identical to the expansion-ROM BAR |
 | Guarded, by the vendor re-initialisation replay ([§3.7.6](03-probe-init-and-safety.md)) | `0x3184`, `0x3190`, `0x31a4`, `0x31a8`, `0x31ac`, `0x31d0`; `0x4090` (`0x101`), `0x4490` (`0x110`), `0x6050` (`0x001b8233`), `0x6080` (`0x00138446`); `0x80f4`. Each was read through the guarded accessor and the replay completed, so each answers; the values in brackets are the healthy ones the replay checks before it will run |
-| Guarded status experiment, 2026-11-04 | `0x8174`, `0x8178`, `0x817c`; values and limits below |
+| Guarded status experiment | `0x8174`, `0x8178`, `0x817c`; values and limits below |
 
 The idle status experiment read `0x4020=0x00403007`, `0x4420=0x00403007`,
 `0x8174=0x48ff0303`, `0x8178=0xfffffe00`, `0x817c=0x058005b1`, twice with identical
 values **[HW]**. X and graphics/MISR readers were stopped, `nofbdev=1`, `sync` preceded
 the module, and every access used `sparc64_readl_guarded`. This establishes healthy idle
-readability, not safe post-wedge reads or writable/restorable state. Evidence:
-[`handoff 13 execution`](../findings/final_push/13_execution_2026-11-04.md),
-`wildcat_status_probe.c`, raw `h13-status-20261104.log`.
+readability, not safe post-wedge reads or writable/restorable state.
 
 ### 2.15.3 Cited by the vendor's save list, but never read here
 
@@ -1862,7 +1862,12 @@ recovery **[HW]**.
 
 - **Status interpretation under load.** `LAST_VAL_HDR` (`0x4020`/`0x4420`) and the three
   readback registers `0x8174`–`0x817c` now have successful, stable idle reads (§2.15.2).
-  Their diagnostic value during a live DMA fault is unmeasured; do not read them after a wedge.
+  `LAST_VAL_HDR` has also been read during two live stalls, through the guarded accessor, after the
+  timeout and before the wedge latch: the same word on both units each time, `0x3f800000` and
+  `0x76c17442`, neither a header the driver emits
+  ([§5.14.3](05-2d-engine.md#5143-when-the-restore-runs)). What the register holds exactly — the last
+  header accepted, or the word that was refused — is not established. Still never read them after
+  the latch.
   The second Tomcat's `TC_CSR` (`0x4410`) also answers `0x00000c05` **[HW]**.
   `0x804c` remains excluded: it pops the request FIFO, so read it only the way the vendor
   does — while `CG_CSR` bit 4 says a word is present.

@@ -459,26 +459,24 @@ bus error **[HW]**. Because the driver places FB_INVALID itself, at the end of i
 constraint on CPU access is only that the CPU-touched planes lie below whatever INVALID base the
 layout chooses.
 
-**These are CPU decode windows, not a linear physical-VRAM mapping.** A bounded 2026-11-03
+**These are CPU decode windows, not a linear physical-VRAM mapping.** A bounded
 experiment moved IMAGE1's window to the private reservation's numerical offset, with the later
 plane boundaries moved after it. The window decoded, but still accessed the original IMAGE1
 backing: a one-word write through the moved window appeared in the original IMAGE1 window after
 descriptor restoration, and not in a complete ordered readback of the private target **[HW]**.
 All descriptor values and the word were restored. Thus this method cannot directly measure the
-private allocation's in-tile layout. See
-`findings/final_push/10_presentation_hardware_2026-11-03.md`.
+private allocation's in-tile layout.
 
-The Linux driver's former fixed 30 MiB test has been removed. `wc_modeset()` caches the programmed
+`wc_modeset()` caches the programmed
 INVALID offset as `cpu_vram_bytes`; CPU diagnostics use that span, and `wc_mode_check()` requires
 the full aligned descriptor ladder, invalid span and private 3D reservation to fit BAR0.
-The framebuffer coordinate caps and CPU conversion row have both been raised to 4096 pixels.
+The framebuffer coordinate caps and the CPU conversion row are both 4096 pixels.
 
-The 2026-11-03 raster witnesses pass at 1920×1600 (CPU window 49,152,000 bytes) and 2304×1024
+Raster witnesses pass at 1920×1600 (CPU window 49,152,000 bytes) and 2304×1024
 (62,914,560 bytes, CPU upload with a 4096-pixel stride) **[HW]**. Their private reservations end at
 126,156,800 and 123,731,968, below 128 MiB. The attached monitor does not advertise those timings;
 the evidence proves generated scanout and storage bounds, not monitor acceptance.
-See [§4.7.4](04-display-and-modeset.md#474-mode-admission-in-the-linux-driver) and
-`findings/phase6_kms/h11_large_focused_2026-11-03.log`.
+See [§4.7.4](04-display-and-modeset.md#474-mode-admission-in-the-linux-driver).
 
 DEPTH, STENCIL and FB_INVALID may land past the CPU-touched planes, exactly as the vendor driver
 places them. The rest of mode admission is [§4.7](04-display-and-modeset.md).
@@ -563,7 +561,7 @@ header states the rule as code (`drm-wildcat/wildcat_cougar_regs.h`):
 | BAR1 range | Contents |
 |---|---|
 | `0x0000`–`0x1fff` | the Solaris driver maps a `0x2000`-long region here and uses it **only** as an address source for `mmap`; no register in it is named or read, and a read of offset 0 is fatal ([§1.10.2](#1102-never-read-an-offset-that-has-not-been-read-before)) |
-| `0x2000`–`0x2fff` | the base of the vendor's general register mapping (Solaris `pCougarRegs` = BAR1 + `0x2000`); no offset inside it is separately named ([§2.2](02-register-map.md)) |
+| `0x2000`–`0x2fff` | the base of the vendor's general register mapping (the Solaris driver's general register mapping starts at BAR1 + `0x2000`); no offset inside it is separately named ([§2.2](02-register-map.md)) |
 | `0x3000`–`0x3070` | Python block: `PY_CSR`, DMA engine, TBus control ([§2.3](02-register-map.md)) |
 | `0x3080`–`0x31af` | unnamed Python words the vendor reads and writes (`0x3184`, `0x3190`, `0x3198`, …) |
 | `0x31b0`–`0x31e8` | byte-wide GPIO/serial ports: DDC, clock-source and monitor-present, power margining, LM75, ICS307 |

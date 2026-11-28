@@ -12,8 +12,7 @@ clips, lights and fogs, and what the fragment pipeline does with the result — 
 [chapter 9](09-geometry-engine.md) and [chapter 10](10-fragment-pipeline.md); textures are
 [chapter 11](11-textures.md) and render targets [chapter 12](12-buffers-and-presentation.md).
 
-Evidence tags: **[HW]** measured on an XVR-1200, **[VENDOR]** derived from the vendor drivers'
-disassembly (the vendor function or table is named), **[INFERRED]** consistent with evidence but not
+Evidence tags: **[HW]** measured on an XVR-1200, **[VENDOR]** what a vendor driver does (the vendor function or table is named), **[INFERRED]** consistent with evidence but not
 proven. An offset or field with no vendor name stays numeric, and "unknown" is written where it is
 unknown.
 
@@ -35,9 +34,9 @@ the DMA ring. No physical address, no firmware location and no unclassified FIFO
 the boundary.
 
 The engine dispatches on the first word of each packet, and there are two separate opcode spaces
-**[VENDOR]** (the Solaris debug build's own stream validators, `jfbdaemon::process_tomcat` at
-`0x16928` and `jfbdaemon::process_cougar` at `0x16ed8`; the Solaris DDX `ddxSUNWjfb.so.1` carries
-register-identical copies at `0x53ddc` / `0x5438c`):
+**[VENDOR]** (the Solaris debug build's own stream validators, `jfbdaemon::process_tomcat` and
+`jfbdaemon::process_cougar`; the Solaris DDX `ddxSUNWjfb.so.1` carries
+identical copies):
 
 | Space | Selector | Range | What it drives |
 |---|---|---|---|
@@ -228,7 +227,7 @@ Dispatch is on the top nibble; class `0x1` sub-decodes on bits [27:22] **[VENDOR
 | `0xa` | `LoadWCS` (window clip stack) | format-dependent |
 | `0xb` | Misc / debug | 1 |
 
-`0x13c00001` is `LoadWCSSync`, distinct from class `0xa`. Its class field [31:22] is `0x04f`; the
+`0x13c00001` (`WC_TC_LOAD_WCS_SYNC`) is distinct from class `0xa`. Its class field [31:22] is `0x04f`; the
 vendor's own table names it by the word's top twelve bits, `0x13c`, which is *not* the [27:22]
 sub-opcode (that reads `0x0f`). The driver emits it once, as the opening word of the
 execution-address table ([§8.13.3](#8133-the-execution-address-table)).
@@ -259,14 +258,14 @@ Almost all geometry state travels as class-`0x1` register loads, and their heade
 ```
 
 **[VENDOR]** — the driver builds these from two separate immediates, e.g. `MOV 0x53000` then
-`OR 0x1c400002` in `__TC3ValidateTexturing@00139561`. The layout decodes every such word the
+`OR 0x1c400002` in `__TC3ValidateTexturing`. The layout decodes every such word the
 reference stack emits back to the register number its own producer names: `0x1c00d801` to register
 27, `0x1c453002` to 166, `0x10854018` to 168, `0x1d02f010` to 94, and every other word in the table
 below whose producer names one — more than twenty independent agreements, which is the evidence for
-it. The producer names come from the vendor's own state-frame struct `WCTC3StateFrame`, whose field
-at byte offset `4 + 4k` is register *k* **[VENDOR]**; that is the second, independent numbering the
-decode is checked against, and it is what names registers 37 (`dwCullControl`), 40
-(`dwPackedTriangleFunctions`) and 167 (`dwTextureWrapConstant`, always `8`) in the table below.
+it. The vendor's own state-frame structure holds register *k* at byte offset `4 + 4k` **[VENDOR]**;
+that is the second, independent numbering the
+decode is checked against, and it is what identifies registers 37 (cull control), 40
+(packed triangle functions) and 167 (the texture wrap constant, always `8`) in the table below.
 
 The **payload count is bits [10:0]**, not the low byte. For the `0x1c0`/`0x1c4`/`0x1c8` families the
 count is 1, 2 or 3 and the two readings coincide, which is why the kernel's cheap check for the
@@ -286,7 +285,7 @@ keyed to its own opcode space.
 
 > **The class field [31:22] is not decoded.** Its values are `0x070`/`0x071`/`0x072`/`0x074` for the
 > one-, two-, three- and sixteen-word `0x1cX`/`0x1d0` forms, `0x042` for the `0x108` family and
-> `0x04f` for `LoadWCSSync`, which is neither a plain count nor an obvious sub-opcode; the value for
+> `0x04f` for `0x13c00001`, which is neither a plain count nor an obvious sub-opcode; the value for
 > a payload length the reference stack does not emit is therefore **unknown**. That is why
 > `wildcat_cougar_regs.h` keeps every one of these words as a proved literal with the vendor
 > variable it loads named beside it, rather than
@@ -330,15 +329,15 @@ register index each decodes to:
 | `0x1d022010` | 68..83 | 16 | the modelview matrix alone (eye space, for fog and texgen) |
 | `0x1d02f010` | 94..109 | 16 | unit 0 texture matrix |
 | `0x1d041010` | 130..145 | 16 | unit 1 texture matrix |
-| `0x13c00001` | — | 1 | `LoadWCSSync`, opening the execution-address table |
+| `0x13c00001` | — | 1 | `WC_TC_LOAD_WCS_SYNC`, opening the execution-address table |
 
 Two more Tomcat forms appear in a stream and are *not* register loads:
 
 - **Current-attribute commands**, class `0x3`:
   `0x30000000 | attr << 12 | variant << 8 | count`, i.e. the nibbles read
   `0x3 0 0 0 <attr> <variant> <count:8>`. The attribute field is bits [15:12] **[VENDOR]**
-  (`__TCTexCoordCmds@00233c40` and `__TCVertexCmds@00233c2c`, confirmed against the two literal
-  stores in `__TCMultiTexCoord2f@0021b174`/`0021b17c`): `0x2` is
+  (`__TCTexCoordCmds` and `__TCVertexCmds`, confirmed against the two literal
+  stores in `__TCMultiTexCoord2f`): `0x2` is
   texture coordinate set 0, `0xf` is set 1, `0x4` is the colour, `0x1` the normal, `0x3` the edge
   flag, `0x5`..`0x9` the five material attributes. The low byte is the float count. The [11:8]
   nibble selects the face for the material ids — `6` writes both faces, `4` the back face only.
@@ -471,7 +470,7 @@ must honour it:
 
 **Every Cougar register frame in a geometry stream is bracketed.** Open with `PassToken 2` then
 `PassThrough 0`; close with `PassThrough 1` then `PassToken 1` **[VENDOR]**
-(`__C3ValidateSystem@00102964`):
+(`__C3ValidateSystem`):
 
 ```c
 #define WC_CG_ENVELOPE_OPEN_TOKEN	WC_CG_PASS_TOKEN(2)	/* 0x5b000002 */
@@ -516,7 +515,7 @@ instead. Every class's exact constant is pinned by the kernel validator and is s
 | `0x540800ff` | the two-texture-unit word |
 
 `__C3ValidateTexturing` rewrites the context's copy as `(old & 0xff00ffff) | 0x00080000` exactly when
-unit 1's texture is consumed, and the vendor kernel's `C3FillTextureFrame@00026220` independently
+unit 1's texture is consumed, and the vendor kernel's `C3FillTextureFrame` independently
 picks `0x54080000` on its `loadType & 0x1000` arm — two witnesses, one substitution **[VENDOR]**.
 
 **This word is shared state.** A later envelope that re-broadcasts undoes the routing an earlier one
@@ -549,12 +548,12 @@ cross-checks the results against each other.
 
 ### 8.6.1 The Cougar geometry mode (`CG_GCR`, `0x2080`, loaded by `0x61000001`)
 
-Base `0x80201000` **[VENDOR]** (`ogl_ifb_init_default_state@0x0016b0ac`), with these OR terms:
+Base `0x80201000` **[VENDOR]** (`ogl_ifb_init_default_state`), with these OR terms:
 
 | Bit(s) | Value | Term |
 |---|---|---|
-| 0 | `0x00000001` | `GL_FLAT`: the Cougar colours each triangle from its last corner (`__C3ValidateSystem@00102b5f`, shade model `0x1d00`; [§9.10.7](09-geometry-engine.md)) |
-| 17 | `0x00020000` | texturing enabled (`__C3ValidateTexturing@001037d6` sets it and clears it with `& 0xfffdffff`) |
+| 0 | `0x00000001` | `GL_FLAT`: the Cougar colours each triangle from its last corner (`__C3ValidateSystem`, shade model `0x1d00`; [§9.10.7](09-geometry-engine.md)) |
+| 17 | `0x00020000` | texturing enabled (`__C3ValidateTexturing` sets it and clears it with `& 0xfffdffff`) |
 | 18 | `0x00040000` | separate specular colour |
 | 19 | `0x00080000` | fog |
 | 20 | `0x00100000` | scissor test |
@@ -571,7 +570,7 @@ the base plus the texturing bit).
 
 `0x1080b005` loads frame registers 22..26, and the five words are not five different registers'
 worth of state but five derived copies of one mode **[VENDOR]**
-(`__TC3ValidateFunctions@00139acc`, its five `dwFront/BackVertexMode*` stores):
+(`__TC3ValidateFunctions`, its five front/back vertex-mode stores):
 
 ```c
 /* drm-wildcat/wildcat_3d_client.h, wc3c_put_vertex_modes() */
@@ -644,11 +643,11 @@ The routine id lives in **bits [27:22]** of the vertex execution word, over a co
 #define WC_TC_VERTEX_EXEC_KEEP_MASK	0x8ffffbfeu
 ```
 
-so routine `0x24` is `0x79000401` **[VENDOR]** (`__TC3FillVertexExecAddressTable@001399ba`; a
+so routine `0x24` is `0x79000401` **[VENDOR]** (`__TC3FillVertexExecAddressTable`; a
 build-time assertion pins that value).
 
-The vendor selects the routine from `__TC3VertexFunctionTable@0022fb60`, a `uchar[256]` indexed by a
-**vertex-state mask** that `__TC3ValidateFunctions@00139acc` assembles **[VENDOR]**:
+The vendor selects the routine from `__TC3VertexFunctionTable`, a `uchar[256]` indexed by a
+**vertex-state mask** that `__TC3ValidateFunctions` assembles **[VENDOR]**:
 
 | Mask bit | Set when |
 |---|---|
@@ -707,7 +706,7 @@ optional bookkeeping.
 
 ### 8.7.4 Clip output functions (`0x1c40f002`, front and back)
 
-`__TC3ClipOutputFunctionsTable@0x22fc60` is a `uchar[64]`; `__TC3ValidateFunctions` assembles the
+`__TC3ClipOutputFunctionsTable` is a `uchar[64]`; `__TC3ValidateFunctions` assembles the
 index as base 1, `| 4` when any unit is enabled, `| 0x20` when unit 1 is enabled, `| 8` for
 `GL_FLAT` **[VENDOR]**:
 
@@ -726,7 +725,7 @@ index as base 1, `| 4` when any unit is enabled, `| 0x20` when unit 1 is enabled
 
 ### 8.7.5 Per-face cull functions (registers 38/39, `0x1c413002`)
 
-`__TC3ValidateSystem@0013738c` composes a front and a back code **[VENDOR]**:
+`__TC3ValidateSystem` composes a front and a back code **[VENDOR]**:
 
 ```
 base  = (vertexOutputFunction == 0xbe) ? 0xc5 : 0xc4     /* textured : not */
@@ -746,7 +745,7 @@ Two things about that rule are not literal:
   on every culled routine-`0x22` state tried, fogged and lit included
   ([§9.6.4](09-geometry-engine.md#964-the-per-face-cull-functions-registers-38-39)) **[HW]**.
 - **The slot polarity had to be measured.** The vendor's rule is written in terms of its own
-  `glimFrontFace`, which is the *inverse* of the client's device-space "front face is
+  front-face state, which is the *inverse* of the client's device-space "front face is
   counter-clockwise" flag. Expressed in device-space terms: the **front** slot takes `0xc6` when
   `front_ccw` and `cull_front` agree and the **back** slot when they differ **[HW]** — the other
   assignment culls the opposite winding.
@@ -803,8 +802,12 @@ that means "cull everything" must drop the draw itself.
 Register 50 is easy to omit and expensive to get wrong. The simple routine `0x10` computes fog
 without it, which is why an untextured fogged draw works with the register at zero; the **complex**
 routines (`0x20`/`0x22`) take their fog coordinate through it and, without `0x88`, fog at a constant
-— measured as every distance reading 0.76x the base value **[HW]**. That is why a fogged two-unit or
-3D/cube draw is refused by the kernel unless register 50 was sent and reads `0x88`.
+— measured as every distance reading 0.76x the base value **[HW]**. The culling routines are worse:
+`0x1a`, `0x1b` and `0x22` with culling enabled **hang the engine** on a fogged stream that never
+loaded register 50, textured or not, before the first triangle is rasterised; the same stream with
+`0x88` draws fogged and culled ([§9.13.2](09-geometry-engine.md#9132-the-rule)) **[HW]**. The kernel
+therefore refuses a fogged primitive that did not send register 50 on every routine except `0x10`.
+When the register was sent, it must read `0x88`, or the lit value for a lit draw.
 
 ---
 
@@ -863,7 +866,7 @@ clip.x = m[0]*x + m[1]*y + m[2]*z  + m[3]*w
 clip.w = m[12]*x + m[13]*y + m[14]*z + m[15]*w
 ```
 
-`__TC3ValidateGeometry@001375b6` copies the context's model/view/projection product transposed into
+`__TC3ValidateGeometry` copies the context's model/view/projection product transposed into
 the state frame and emits the frame in row order **[VENDOR]**; the layout was then confirmed on
 hardware — `m[3]` moved the triangle in x by exactly 0.25 × 1920 px and `m[12]` produced a real
 perspective divide **[HW]**.
@@ -873,7 +876,7 @@ positions with a real matrix, or clip-space positions with the identity.
 
 ### 8.8.2 `CMD_STATE_MODELVIEW` — the eye-space matrix
 
-`{0x1d022010, 16 floats}`, same stream order. `__TC3ValidateModelView@0013a628` emits the combined
+`{0x1d022010, 16 floats}`, same stream order. `__TC3ValidateModelView` emits the combined
 MVP and then, **if and only if** fog is enabled, a second matrix taken from the context's modelview
 pointer rather than from the product **[VENDOR]**. The engine derives the fog coordinate in **eye**
 space, so this is not redundant with the MVP: the product cannot be taken apart, and a fogged stream
@@ -921,13 +924,13 @@ wc3c_put(s, WC_CG_ENVELOPE_CLOSE_TOKEN);
 Notes that cost time if missed:
 
 - **The centre addition is done in double precision** against the constant `4096.005`, reproducing
-  `ogl_ifb_eval_vp_xform@0x00144120` **[VENDOR]**.
+  `ogl_ifb_eval_vp_xform` **[VENDOR]**.
 - **The six floats alone produce zero samples.** The companion block is what made the first triangle
   appear on hardware **[HW]**; its geometry-mode operand is the value
-  `ogl_ifb_init_default_state@0x0016b0ac` initialises.
+  `ogl_ifb_init_default_state` initialises.
 - **`ZScale = ZCenter = 0.5 × 0xffffff00 = 2147483520.0` (`0x4effffff`).** This is the RHEL3 value:
-  `__CGValidateGeometry@000fc134` computes `half = dwDepthMaxValue * 0.5` and
-  `WCRendInitializeContext@0004f042` sets `dwDepthMaxValue = 0xffffff00` **[VENDOR]**. The Solaris
+  `__CGValidateGeometry` computes half the depth maximum, and
+  `WCRendInitializeContext` sets that maximum to `0xffffff00` **[VENDOR]**. The Solaris
   device library arrives at exactly **half** that (`0x4e800000`), because it halves the range itself
   and then scales by `2147483647.0`. Using the Solaris value puts every fragment at half its depth —
   invisible while a frame clears depth to 1.0, and wrong the moment depth is read back: measured, a
@@ -1013,7 +1016,7 @@ and [§10.6](10-fragment-pipeline.md), stencil [§10.7](10-fragment-pipeline.md)
 [§9.15](09-geometry-engine.md).
 
 Sub-blocks appear in the vendor's own producer order, which after the fog lead is also ascending
-register order **[VENDOR]** (`__CGValidateFragmentRegisters@00100c52`; the scissor triple has two
+register order **[VENDOR]** (`__CGValidateFragmentRegisters`; the scissor triple has two
 legal positions — leading, in the destination-alpha form, and the historical slot before the write
 mask otherwise, and a leading scissor without destination alpha is refused). The kernel parses the
 frame by its **register words**, not by its length, then cross-checks the header count, the geometry
@@ -1093,7 +1096,7 @@ unit 0's nibble reaches register 27 (`glc = (glc & 0xffffff0f) | (local & 0xf0)`
 
 ### 8.8.9 `CMD_STATE_TEXCOORD` — texture matrices and texgen codes
 
-Each unit's blocks go out in `__TC3ValidateTexturing@00138dc4`'s order — the texture matrix, the
+Each unit's blocks go out in `__TC3ValidateTexturing`'s order — the texture matrix, the
 GL_OBJECT_LINEAR plane block when a coordinate is object-linear, then the four function codes
 **[VENDOR]**. The codes are `0xa8` (take it from the vertex), `0xa9` object-linear (any coordinate),
 `0xab` sphere map (S and T only), `0xac` normal map and `0xad` reflection map (S, T, R); Q is `0xa8`
@@ -1245,7 +1248,7 @@ positional, else `0x81` — and refuses a mismatch, so a wrong function word can
 ### 8.8.15 `CMD_STATE_MATERIAL`
 
 21 words, or 40 for the two-sided form. `{0x51000000 | mask, 0}` is the colour-material control
-(`__TCColorMaterial@002211f4` emits exactly that pair **[VENDOR]**; the top byte collides with the
+(`__TCColorMaterial` emits exactly that pair **[VENDOR]**; the top byte collides with the
 Cougar `Noop` opcode and the encoding is not otherwise derived), followed by the five
 `GL_FRONT_AND_BACK` current-attribute commands:
 
@@ -1287,8 +1290,8 @@ matrix, which is why the order matters.
 ### 8.8.17 `CMD_STATE_LIGHTSTAGE`
 
 Exactly 13 words: envelope, `Wait`, the live routing word, then the Cougar lighting stage
-`{0x6d02000f, D0, D4, D8, DC}` and the close, where `D0`..`DC` are the four stage words the vendor
-calls `dwTcStateWordD0`, `D4`, `D8` and `DC`. `D0` is `0x600`, or `0x80000600` when the specular is
+`{0x6d02000f, D0, D4, D8, DC}` and the close, where `D0`..`DC` are the four stage words.
+`D0` is `0x600`, or `0x80000600` when the specular is
 kept separate under texturing; `D4` is `0x8281`, `D8` is `0x81`, `DC` is `0`. `__C3ValidateSystem`
 emits this block on its lighting-enabled arm and never otherwise **[VENDOR]** — a driver that never
 lit therefore left the stage unconfigured, and every lit routine then read as white.
@@ -1364,7 +1367,7 @@ and the format word and the count supply everything else.
 
 ### 8.9.2 The begin headers
 
-Read out of `__TCBeginHeaders@00233a1c` **[VENDOR]**:
+Read out of `__TCBeginHeaders` **[VENDOR]**:
 
 | Class | Header | Entry type | Vertex quantum | Maximum |
 |---|---|---|---|---|
@@ -1383,7 +1386,7 @@ The line strip and line loop headers are proven: the engine draws a native strip
 pixel like GL's list of its segments — the loop closing itself, wide and smooth lines included — and
 takes 511 vertices in one packet **[HW]** ([§9.9.8](09-geometry-engine.md#998-points-and-lines)). A loop
 longer than one packet is the client's to send as strips, the last carrying the first vertex again:
-`__glim_DrawArrays@000a1422` draws every batch of a split loop as `GL_LINE_STRIP` and appends the first
+`__glim_DrawArrays` draws every batch of a split loop as `GL_LINE_STRIP` and appends the first
 vertex to the last **[VENDOR]**. The triangle strip and fan headers are proven: the engine draws
 a native strip or fan pixel for pixel like GL's triangle list of the same vertices, culls it with
 GL's alternating winding, and takes 511 vertices in one packet **[HW]**
@@ -1394,7 +1397,7 @@ word and the vertex quantum differ. The engine reads the primitive type from the
 what makes the difference observable: measured on silicon, a `LINE`-mode quad leaves the diagonal
 midpoint dark, which a triangle decomposition could not do **[HW]**.
 
-The execution word assignment follows: `__TC3FillVertexExecAddressTable@001399ba` gives triangle
+The execution word assignment follows: `__TC3FillVertexExecAddressTable` gives triangle
 strips, triangle fans, quads and quad strips **the same** execution word as triangles in every state, and the polygon slot too while
 both faces are `FILL`. The one exception is a non-`FILL` polygon, which runs routine `0x25`
 (`0x79400401`). Lines, line strips and line loops share one word, the lines' **[VENDOR]**.
@@ -1432,8 +1435,8 @@ is drawn: the client splits it and hides the edges the split creates.
 ### 8.10.1 The format word
 
 The format word (the emitter's `iva`) is an accumulation of literal terms over the base
-`0x70000000` **[VENDOR]** (`__TCBeginTests@00218748` and `__TCCheckForIVAModeTransition@001b71ac`
-build the identical layout; `__TCDetermineIVAStateFromTomcatHeader@001b70b2` reads the same fields
+`0x70000000` **[VENDOR]** (`__TCBeginTests` and `__TCCheckForIVAModeTransition`
+build the identical layout; `__TCDetermineIVAStateFromTomcatHeader` reads the same fields
 back):
 
 | Term | Value |
@@ -1444,8 +1447,8 @@ back):
 | texture coordinate, 1 / 2 / 3 / 4 components | `0x8000` / `0x10000` / `0x18000` / `0x20000` |
 
 Those terms are **component-count fields** over the base **[VENDOR]**:
-`__TCCheckForIVAModeTransition@001b71ac` derives each field from the vertex's attributes, counts
-the stride from them, and `__TCDetermineIVAStateFromTomcatHeader@001b70b2` maps every value back:
+`__TCCheckForIVAModeTransition` derives each field from the vertex's attributes, counts
+the stride from them, and `__TCDetermineIVAStateFromTomcatHeader` maps every value back:
 
 | Bits | Field | Values |
 |---|---|---|
@@ -1508,7 +1511,7 @@ attribute per vertex instead **[VENDOR]**; the reference client routes real two-
 the per-attribute class below.
 
 With **one** 2D unit the four-component layout (IVA `0x70023400`, `0x70024400` with alpha) is the
-vendor's `glTexCoord4` vertex: `__TCCheckForIVAModeTransition@001b71ac` sets the four-component
+vendor's `glTexCoord4` vertex: `__TCCheckForIVAModeTransition` sets the four-component
 texcoord field and leaves the routine to the state **[VENDOR]**. The rasterizer divides by q **per
 fragment**, as GL's projective rule requires: with q varying from 1 to 3 across a quad and s = u q,
 the half-texture boundary lands a quarter of the way across, not in the middle a per-vertex s/q would
@@ -1524,7 +1527,7 @@ four-coordinate packed form stays triangle-list only, with both units bound.
 
 `DRM_WILDCAT_CMD_PRIM_TRIANGLES_ATTR` is a triangle list built from **one command per attribute per
 vertex**, and it is the only stream that can carry two texture coordinate sets. Transcribed from the
-vendor's own two-unit producer `__TCDrawArraysGeneric@0016e992`, in its order **[VENDOR]**:
+vendor's own two-unit producer `__TCDrawArraysGeneric`, in its order **[VENDOR]**:
 
 ```
 0x6201433a                        begin GL_TRIANGLES, one word
@@ -1550,7 +1553,7 @@ but half as many vertices, draws and state blocks, which is the point.
   under user clipping) are accepted. All vertices of one primitive must carry the same routine.
 
 The same producer frames every GL mode: the begin word is `__TCBeginHeaders[mode]` and the position
-word `aSegmentIds[mode + 0xc]`, which for a quad is the triangles' word **[VENDOR]**. So
+word is the mode's entry in the execution-word table, which for a quad is the triangles' word **[VENDOR]**. So
 `PRIM_QUADS_ATTR` and `PRIM_QUAD_STRIP_ATTR` are this stream under `0x6201736f` and `0x61818377`, in
 those classes' quanta, held to filled faces without user clipping or multisampling; two-unit quads,
 strips, fog, culling and packet splits draw exactly what the triangle lists draw **[HW]**
@@ -1570,9 +1573,9 @@ position.
 ### 8.11.1 The edge-flagged polygon
 
 A GL edge flag travels as the current-attribute command `{0x30003001, flag}` **[VENDOR]**: inside
-`Begin` in `__TCEdgeFlag@0021a3b2`, between primitives in `__TCSetCurrentInVertex@001b8fbc` (which
-`__TCBeginTests@00218748` runs before the begin header whenever the current flag changed), and per vertex
-in `__TCDrawArraysGeneric@0016e992` when the edge-flag array is enabled, after the texture coordinates
+`Begin` in `__TCEdgeFlag`, between primitives in `__TCSetCurrentInVertex` (which
+`__TCBeginTests` runs before the begin header whenever the current flag changed), and per vertex
+in `__TCDrawArraysGeneric` when the edge-flag array is enabled, after the texture coordinates
 and before the colour. The packed vertex has no edge-flag field — the vendor's "format mask bit `0x100`"
 is its client-array mask, not a bit of the format word, whose bits [8:0] are the count — so only this
 stream carries edge flags.
@@ -1599,7 +1602,7 @@ stream carries edge flags.
   `LINE` face and the point at *i* under a `POINT` face; with every flag set the class draws exactly what
   the packed `PRIM_POLYGON` draws **[HW]**.
 
-A polygon longer than 511 vertices is the client's to split, the way `__glim_DrawArrays@000a1422` splits
+A polygon longer than 511 vertices is the client's to split, the way `__glim_DrawArrays` splits
 one **[VENDOR]**: packet 0 is vertices `[0, m)`; every later packet repeats vertex 0 and continues from
 the previous packet's last vertex. The repeated vertex and every packet's closing vertex carry flag 0,
 because their edges (to the packet's start, and back to vertex 0) are interior; the polygon's own last
@@ -1614,7 +1617,7 @@ the polygon fits, as one packet **[HW]**. `wc3c_polygon_edge_split` in `wildcat_
 ### 8.12.1 Producer order inside a state block
 
 The reference emitter follows the vendor's own validator call order exactly
-(`wc3c_emit_default_state_cull_live()`, mirroring `__TC3ValidateSystem@001370a8`). Reordering these
+(`wc3c_emit_default_state_cull_live()`, mirroring `__TC3ValidateSystem`). Reordering these
 is accepted by the validator but is not the producer order, so it is not done:
 
 1. **geometry** — clip mode, cull control, the three triangle functions, the packed triangle
@@ -1761,15 +1764,15 @@ On the first submission after a target change the kernel prepends the whole vend
 
 ```c
 /* drm-wildcat/wildcat_3d_bootstrap.h, wc3d_put_first_use() */
-wc3d_put(writer, 0x004002c2);			/* PacketHeader, 706-word body */
-wc3d_put(writer, 0x5b000002);
-wc3d_put(writer, 0x5a000000);
-wc3d_put_system_state(writer, alpha_buffer);	/* 702 words */
-wc3d_put(writer, 0x5a000001);
-wc3d_put(writer, 0x5b000001);
-wc3d_put(writer, 0x48000000);
+wc3d_put(writer, WC_CG_PACKET_HEADER(706));	/* 0x004002c2 */
+wc3d_put(writer, WC_CG_ENVELOPE_OPEN_TOKEN);	/* 0x5b000002 */
+wc3d_put(writer, WC_CG_ENVELOPE_OPEN);		/* 0x5a000000 */
+wc3d_put_array(writer, wc3d_system_state, WC3D_SYSTEM_WORDS);	/* 702 words */
+wc3d_put(writer, WC_CG_ENVELOPE_CLOSE);		/* 0x5a000001 */
+wc3d_put(writer, WC_CG_ENVELOPE_CLOSE_TOKEN);	/* 0x5b000001 */
+wc3d_put(writer, WC_TC_LOAD_BDU_DEFAULTS);	/* 0x48000000 */
 wc3d_put_array(writer, wc3d_bdu_state, WC3D_BDU_WORDS);		/* 203 words */
-wc3d_put(writer, 0x10800382);
+wc3d_put(writer, WC_TC_LOAD_VERTEX_DEFAULTS);	/* 0x10800382 */
 wc3d_put_array(writer, wc3d_vertex_state, WC3D_VERTEX_WORDS);	/* 898 words */
 ```
 
@@ -2005,10 +2008,10 @@ The wait is bounded (`timeout_ns`, clamped to 10 s; `0` polls once) and returns 
 
 ### 8.15.1 Which GL calls wait
 
-`glFlush` only submits. The RHEL3 client's `__glim_Flush@000e97b6` calls `pTCFlushContext(pGC, 0x12)`.
-`__TCFlushContext@0013ae7a` closes the stream and hands it to `__TCFlushBuffer@0013a978`. That function
+`glFlush` only submits. The RHEL3 client's `__glim_Flush` calls the context flush.
+`__TCFlushContext` closes the stream and hands it to `__TCFlushBuffer`. That function
 waits only for the event of the request buffer it is about to reuse
-(`WCWaitForEvent(pBufferEvents[next])`). It does not wait for the render-finished point **[RE]**. The
+(`WCWaitForEvent`). It does not wait for the render-finished point **[VENDOR]**. The
 command arena does the same here: a span is waited on only when it comes round for reuse.
 
 The Mesa driver reaches the render-finished point (`SUBMIT_FINISH` + `WAIT_RENDER`) in four places:

@@ -117,13 +117,14 @@ with no name in any vendor binary stays numeric rather than being given an inven
 ## What this set does not document
 
 - **The Tomcat instruction set.** The 256-bit VLIW encoding has been partially re-derived from the
-  shipped firmware images, but no self-authored instruction has ever been executed on the hardware,
-  and a wrong one wedges the board until it is power-cycled. Documenting it as fact would be
-  presenting an unvalidated model as a specification. [Chapter 7](07-tomcat-microcode.md) covers the
-  container, the upload protocol and the dispatch table — everything a driver actually needs — and
-  says explicitly where the boundary is. `17-tomcat-isa.md` is reserved for that chapter, to be
-  written only after the decode has been validated on hardware; until then it does not exist and
-  nothing links to it.
+  shipped firmware images. Only its sequencer fields — branch target, action, condition select —
+  have been validated on the hardware ([§7.10.3](07-tomcat-microcode.md#7103-the-sequencer-fields-measured-on-hardware)).
+  No host-authored datapath field has ever executed, and a wrong instruction wedges the board until
+  it is rebooted or power-cycled. Documenting the rest as fact would be presenting an unvalidated model as a
+  specification. [Chapter 7](07-tomcat-microcode.md) covers the container, the upload protocol and
+  the dispatch table — everything a driver actually needs — and says explicitly where the boundary
+  is. `17-tomcat-isa.md` is reserved for the full instruction set, to be written only after the
+  datapath has been validated on hardware; until then it does not exist and nothing links to it.
 - **Wildcat III as a supported target.** [Chapter 16](16-wildcat3-notes.md) records what the vendor
   driver reveals about those boards, but none was available and nothing in that chapter was run.
 - **Anything above OpenGL 1.3.** The silicon has no programmable fragment stage; the ceiling is a

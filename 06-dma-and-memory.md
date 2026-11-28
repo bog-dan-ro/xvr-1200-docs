@@ -10,8 +10,7 @@ and display-list pools. It assumes the board layout and safety rules of
 [chapter 7](07-tomcat-microcode.md), and presentation (which is what most held rings are waiting
 for) is [chapter 12](12-buffers-and-presentation.md).
 
-Evidence tags: **[HW]** measured on an XVR-1200, **[VENDOR]** derived from the vendor drivers'
-disassembly (the vendor function or table is named), **[INFERRED]** consistent with the evidence but
+Evidence tags: **[HW]** measured on an XVR-1200, **[VENDOR]** what a vendor driver does (the vendor function or table is named), **[INFERRED]** consistent with the evidence but
 not proven. An offset with no vendor name stays numeric; where nothing is known the text says
 "unknown".
 
@@ -297,8 +296,7 @@ silently times out **[HW]**.
 To extend a running chain, patch the previous block's `linkAddress` with the new block's bus address
 and then **re-read the engine**: if it had already drained past that block, the patch landed too
 late and the new block must be started explicitly. This re-check is the vendor's, and the Linux
-form is the normative one because the Solaris queue's busy-flag handling is ambiguous in
-decompilation **[VENDOR]**.
+form is the normative one because the Solaris queue's busy-flag handling is ambiguous **[VENDOR]**.
 
 The reference append adds one term the vendor's does not: the parked state can also be observed
 while the previous transfer is still in flight, so the restart is issued only when busy is clear
@@ -540,16 +538,16 @@ the rest of this chapter uses.
 
 | Object | Size | Role |
 |---|---|---|
-| `WCDmaRequest` | `0x48` | the submission record a caller fills in: flags, host buffer, byte count, run/group/volume geometry, immediate words, DMA handles, completion flag |
-| `WCDmaDescObj` (the vendor calls it the *descriptor*) | `0x64` | software tracking for one contiguous block of wire control blocks: count, in-progress flag, memory type, page-table and control-block bus addresses, event objects |
-| `WCDmaObject` | `0x50` | a pinned host buffer: id, hash link, completion event, kernel I/O buffer, page table and its bus address, locked address and size, memory type |
-| `WCDmaQueueState` | `0xd5c` | the device extension: the private DMA memory pool, the in-progress queue head/tail, 68 named statistics counters, an embedded copy of the hardware and system configuration |
+| request | `0x48` | the submission record a caller fills in: flags, host buffer, byte count, run/group/volume geometry, immediate words, DMA handles, completion flag |
+| descriptor object (the vendor calls it the *descriptor*) | `0x64` | software tracking for one contiguous block of wire control blocks: count, in-progress flag, memory type, page-table and control-block bus addresses, event objects |
+| DMA object | `0x50` | a pinned host buffer: id, hash link, completion event, kernel I/O buffer, page table and its bus address, locked address and size, memory type |
+| queue state | `0xd5c` | the device extension: the private DMA memory pool, the in-progress queue head/tail, 68 named statistics counters, an embedded copy of the hardware and system configuration |
 
 Three of the four field maps come from the driver's own `/proc` dump routines, which print the
-original field names: `WCDumpDmaObject` for `WCDmaObject`, `WCDumpDmaDescriptor` for `WCDmaDescObj`
-and for the wire control blocks, and `WCDumpDmaQueues` for `WCDmaQueueState`'s counters
+original field names: `WCDumpDmaObject` for the DMA object, `WCDumpDmaDescriptor` for the descriptor object
+and for the wire control blocks, and `WCDumpDmaQueues` for the queue state's counters
 **[VENDOR]**.
-`WCDmaRequest` has **no** dump routine: its layout is reconstructed from its consumers
+The request has **no** dump routine: its layout is reconstructed from its consumers
 (`WCDmaTransfer`, `JJYWCDmaTransfer`, `CGReadData`, `CGWriteData`), so the field names used for it
 here are descriptive rather than vendor-printed **[INFERRED]**. Its *flag word* is the exception —
 the descriptor copies it verbatim, so the dump names every bit ([§6.6.2](#662-the-flag-vocabulary)).
@@ -621,7 +619,7 @@ physically contiguous coherent memory), so its behaviour is **[VENDOR]**-only.
 Words 3, 4 and 5 describe a three-level strided transfer, each packed as `skip << 16 | length`. The
 request side names them run length/pitch/count, group pitch/count and volume pitch/count. The
 vendor has dedicated split helpers — contiguous merging, run splitting, and splitting on tile
-boundaries — and the tile splitter was never decompiled, so the tile pitch source, the maximum
+boundaries — and the tile splitter was not analysed, so the tile pitch source, the maximum
 single chunk and the destination alignment it enforces are **unknown**. The reference driver emits
 neither strided nor tiled blocks.
 
@@ -933,6 +931,14 @@ does not distinguish the two failure classes of [§6.5.4](#654-two-hard-rules) �
 usual way the *aperture-poisoning* class is first noticed, so from the latch onwards the driver
 assumes the aperture may be dead and stops reading registers.
 
+Before the latch, every wait that gives up records what the engine looked like:
+`wc_stuck_snapshot()` reads the input FIFO (`PY_GRFSTAT`), both Tomcats' `TC_CSR` and
+`LAST_VAL_HDR`, `CG_CSR` and `PY_CSR` through the guarded accessor `sparc64_readl_guarded()`, so a
+unit that stopped answering returns an error instead of a deferred-error panic, and puts them in the
+log and in the frozen DMA trace (`stuck`, `stuck-tomcat`). Four stalls read the first four
+without a fault, two of them all seven **[HW]**; it is what showed that the 3D-to-2D stall of
+[§5.14.3](05-2d-engine.md#5143-when-the-restore-runs) stops in the Tomcats, not the Cougar.
+
 The wedge is also persisted in the device's own PCI configuration space, in the interrupt-line byte,
 so a later module load refuses to bind instead of walking into a possibly poisoned aperture and
 panicking. The marker values, the preflight rule and the two ways to clear a stale marker by hand
@@ -1068,6 +1074,17 @@ A full-frame 1920×1080 update takes about **790 ms** through uncached CPU store
 about **48 ms** through DMA image-write — roughly sixteen times faster. Each uncached 4-byte
 aperture write costs about **380 ns**, an uncoalesced PCI transaction apiece **[HW]**.
 
+On the DMA path the CPU's share is the conversion of each strip into its slot, and that is bound by
+memory latency, not arithmetic: the shadow was written by X a window or a frame earlier and the ring
+cycles 64 slots of 256 KiB, so both the source and the destination are cold. `wc_fb_row_to_dma()`
+(`drm-wildcat/wildcat_kms.h`) therefore decides the format once per row, reads the source two pixels
+per 64-bit load and prefetches both streams one 256-byte step ahead, once per 64-byte line — the
+source with the kernel's `prefetch()` (`#one_write`, into L2; a read prefetch on UltraSPARC III fills
+only the FP-side prefetch cache) and the slot with `prefetchw()`. A prefetch never faults, so running
+past either buffer is harmless. Measured in the X server under a scripted window drag, the
+conversion costs **8.3 ns per pixel** — about 17 ms of CPU for a full 1920×1080 frame **[HW]**. All
+scanout paths (ring, synchronous, CPU) and the 2D upload ioctl share the helper.
+
 Both paths survive as runtime alternatives: `dma_scanout=0` selects the CPU copy, `dma_ring=0`
 selects the synchronous per-strip DMA path (which is correct for isolated single-strip updates and
 is the one that stalls on multi-strip flushes). The X server's accelerated upload rides the same
@@ -1154,17 +1171,17 @@ second header — the map's configuration and address are established once
 splits at the slot or bounce size, and the protocol is the same either way.
 
 **Readback** keeps the drained synchronous three-block form (commands → device-to-host read →
-close). Consequently the two directions have different ceilings
-(`drm-wildcat/wildcat_kms.h`):
+close). Both directions share one ceiling (`drm-wildcat/wildcat_kms.h`):
 
 ```c
 #define WC_TEX_CHUNK_TEXEL_BYTES	(WC_DMABUF_SIZE - 0x100 - 0x200)
-#define WC_TEX_MAX_READBACK_BYTES	WC_TEX_CHUNK_TEXEL_BYTES
+#define WC_TEX_MAX_READBACK_BYTES	WC_TEX_MAX_TEXEL_BYTES
 #define WC_TEX_MAX_TEXEL_BYTES	(2048u * 2048u * 4u)
 ```
 
-A readback lands the whole map in the bounce in one device-to-host transfer, so it is bounded by the
-bounce minus the command header and close tail; an upload streams, so it is bounded only by what the
+A map that fits the bounce, less the command header and close tail, is read in one device-to-host
+transfer; a larger one is received through a chain of bounded coherent receive buffers, the save
+command itself still naming the whole map. An upload streams. Either way the bound is what the
 sampler's configuration word can describe.
 
 ### 6.9.4 Framebuffer-memory transfers and their packet window
@@ -1415,8 +1432,8 @@ BAR2 is not mapped at all.
 
 CPU access to the framebuffer aperture decodes only inside the planes, inside the desktop
 rectangle and below the FB_INVALID base ([§1.5.2](01-hardware-overview.md)); that is an
-addressing rule, not a capacity claim. The reference driver's mode check still uses an older, fixed
-30 MiB bound (`WC_VRAM_CPU = 0x01e00000`) for the CPU-touched planes.
+addressing rule, not a capacity claim. The reference driver's mode check requires the whole plane
+ladder of a mode to fit the aperture ([§14.5](14-porting-guide.md)).
 
 ### 6.11.2 The display region map
 
@@ -1627,7 +1644,7 @@ ownership, completion integration, and proof that the DMA engine accepts those s
 **Direct-burst memory** is the same on-card pool seen from the DMA engine: it has its own
 control-block selector bit (`DB_MEM_SEL`), its own memory type in the descriptor dump, and its own
 error interrupt, and the vendors' own field names put it behind BAR2 — the Solaris driver sizes
-BAR2 into `dwDbmemBytes` and carves its command-buffer slots from it, and the RHEL3 DDX derives a
+BAR2 and carves its command-buffer slots from it, and the RHEL3 DDX derives a
 DirectBurst size from `PY_SDRAMCSR` that equals BAR2's length ([§1.5.4](01-hardware-overview.md))
 **[VENDOR]**. The Linux vendor object lays out 72 fixed request-buffer strides over the
 direct-burst size — six of `0x30000` bytes then 66 of `0xc000` — and exposes the remainder as a
@@ -1655,7 +1672,7 @@ it is not a hash of anything); and `WCAgpInitScheduleTimer` / `WCAgpInitStartDpc
 `WCAgpInitCalTimer` build the recalibration chain of an outer one-second timer
 (`WC_AGP_CAL_SCHEDULE_TIMER_PERIOD_IN_SEC`), a deferred procedure, and an inner timer around each
 calibration window. What the calibration transfer's payload is, and what condition it measures, is
-**unknown** — that is in the compiled object only, and those routines were never decompiled.
+**unknown**.
 
 On the wire, an AGP transfer is marked by `AGP_CYCLE_EN` in control-block word 2, and the bus address
 is computed as `(virtual address − object base) + object offset + an aperture base held in the
@@ -1731,7 +1748,7 @@ one that finds performance bugs; the sleep counters exist precisely for that
    no-op fence and checking it retires would settle whether the engine accepts it.
 2. **The vendor's DMA engine features nobody here has used**: the scatter-gather table word
    (control-block word 0, [§6.6.4](#664-host-scatter-gather)), the strided run/block/row words and
-   tiled transfers ([§6.6.5](#665-strided-transfers) — the tile splitter was never decompiled, so
+   tiled transfers ([§6.6.5](#665-strided-transfers) — the tile splitter was not analysed, so
    its pitch source, chunk size and alignment are unknown), byte-granular or unaligned transfers
    (`UALIGNED_CYC_TERM`), `PAUSE_DMA`, and the adaptive polled-completion mode. None is needed for a
    working stack; each would need its own proof.

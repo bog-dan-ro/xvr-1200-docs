@@ -10,8 +10,7 @@ generated edges use is [chapter 10](10-fragment-pipeline.md), samplers and textu
 [chapter 11](11-textures.md), and the reference stack that produces all of this from OpenGL is
 [chapter 13](13-linux-reference-drivers.md).
 
-Evidence tags: **[HW]** measured on an XVR-1200, **[VENDOR]** derived from the vendor drivers'
-disassembly (the vendor function or table is named), **[INFERRED]** consistent with the evidence but
+Evidence tags: **[HW]** measured on an XVR-1200, **[VENDOR]** what a vendor driver does (the vendor function or table is named), **[INFERRED]** consistent with the evidence but
 not proven. An offset with no vendor name stays numeric, and "unknown" means unknown.
 
 All command words below are written as they appear in the stream. The device consumes
@@ -352,7 +351,7 @@ count. The IVA word is built from fields **[VENDOR]** (`__TCCheckForIVAModeTrans
 and the vertex is laid out **texcoord, colour, normal, position**, stride the sum. The layouts the
 reference stack uses:
 
-| IVA word | Floats | Layout | Name |
+| IVA word | Words | Layout | Name |
 |---|---:|---|---|
 | `0x70003400` | 6 | r g b, x y z | `WC_TC_IVA_XYZ` |
 | `0x70004400` | 7 | r g b a, x y z | `WC_TC_IVA_RGBA_XYZ` |
@@ -370,11 +369,14 @@ reference stack uses:
 | `0x7001cc00` | 13 | s t r, r g b a, nx ny nz, x y z | **complex** class |
 | `0x70007200` | 3 | rgba8, x y | `WC_TC_IVA_C_XY` — packed ([§9.4.6](#946-packed-vertices)) |
 | `0x70007400` | 4 | rgba8, x y z | `WC_TC_IVA_C_XYZ` — packed |
+| `0x70007600` | 5 | rgba8, x y z w | `WC_TC_IVA_C_XYZW` — packed, ABI 1.115 |
 | `0x70017200` | 5 | s t, rgba8, x y | `WC_TC_IVA_ST_C_XY` — packed |
 | `0x70017400` | 6 | s t, rgba8, x y z | `WC_TC_IVA_ST_C_XYZ` — packed |
+| `0x70017600` | 7 | s t, rgba8, x y z w | `WC_TC_IVA_ST_C_XYZW` — packed, ABI 1.115 |
 
-There is no `w`: the XYZ3 layout implies `w = 1`, and the hardware still performs the perspective
-divide from the fourth row of the transform matrix **[HW]**.
+The XYZ3 layouts imply `w = 1`; the XYZW layouts preserve the application's fourth
+position component. Both use the combined transform and the hardware perspective
+divide **[HW]**. See [§9.4.7](#947-homogeneous-positions) for the measured XYZW envelope.
 
 The four-component texture-coordinate code (`0x20000`) is a decoded part of the header format, but
 that the hardware then splits those four floats 2+2 across two units is **untested**. The reference
@@ -480,14 +482,14 @@ The colour field's `0x7000` is **one word holding a `GL_UNSIGNED_BYTE` RGBA colo
 position field's `0x200` is **x, y** — both emitted by the vendor for exactly the draws a 2D UI
 makes **[VENDOR]**:
 
-* `__TCColor4ub_RGB@00133b70` writes `a<<24 | b<<16 | g<<8 | r` into a packed vertex as one word
+* `__TCColor4ub_RGB` writes `a<<24 | b<<16 | g<<8 | r` into a packed vertex as one word
   when the primitive state's colour field is `0x800000` — which is what
-  `__TCCheckForIVAModeTransition@001b71ac` sets for a colour field of `0` (one component), while
-  `__TCColor4f_RGB@0013479c` writes four floats under `0xb00000` (`0x300000`, four components).
-* `__TCVertex2f@001357e8` writes just x, y as the vertex's last two words.
+  `__TCCheckForIVAModeTransition` sets for a colour field of `0` (one component), while
+  `__TCColor4f_RGB` writes four floats under `0xb00000` (`0x300000`, four components).
+* `__TCVertex2f` writes just x, y as the vertex's last two words.
 * The `GL_UNSIGNED_BYTE` array paths carry the words as literals and copy the colour dword
-  unchanged from the array: `__TCDrawArraysV2fC4ub@00172090` (`0x70007200`, `[c, x, y]`),
-  `__TCDrawArraysV3fC4ub@001738b8` (`0x70007400`) and `__TCDrawArraysV3fC4ubT2f@001807d0`
+  unchanged from the array: `__TCDrawArraysV2fC4ub` (`0x70007200`, `[c, x, y]`),
+  `__TCDrawArraysV3fC4ub` (`0x70007400`) and `__TCDrawArraysV3fC4ubT2f`
   (`0x70017400`, `[s, t, c, x, y, z]`). No array path combines a 2D position with texture
   coordinates, so `0x70017200` is only the builder's composition of proven fields — the one layout
   here first observed on this hardware, not in a vendor literal.
@@ -498,12 +500,12 @@ is, a BGRA8 one swizzled. A float or constant colour keeps the float layouts, si
 channel would round it.
 
 The vertex mode is **not** part of the layout. The vendor derives its alpha bit from the enable
-flags (`__TC3ValidateFunctions@00139acc`) and the IVA colour from the vertex attributes, so a
+flags (`__TC3ValidateFunctions`) and the IVA colour from the vertex attributes, so a
 packed colour stands for the three or four floats the vertex mode says the rasterizer gets. The
 validator compares it that way: a packed layout's float equivalent, texcoords + 6 + alpha, must
 equal the vertex-mode stride ([§9.4.2](#942-stride-and-how-a-validator-derives-it)).
 
-The kernel accepts the four layouts only where the vendor sends them, on a plain triangle list:
+The kernel accepts the four XY/XYZ layouts only where the vendor sends them, on a plain triangle list:
 routines `0x10`, `0x1a` and `0x1b`, at most one unit, no multisampling — in particular not the
 user-clip routine, which clips the raw vertex. Mesa packs only inside the fast packer's shape and
 `wildcat_cs_packed_ok()`: unlit, no texgen, user clip or n-gon, polygon mode FILL on both faces, a
@@ -517,6 +519,40 @@ float path's `i/255`. Dear ImGui's heavy demo scene, 8031 vertices per frame, go
 per vertex to 5: GL submit 9.018 → 7.786 ms per frame (interleaved, median of three), and the
 kernel's DRAW time for 600 frames 1.6 → 0.9 s. Quake III's world goes from 9 words to 6: 38.4 →
 39.2 fps.
+
+### 9.4.7 Homogeneous positions
+
+**[VENDOR]** Fresh decompilation of `__TCDrawElementsV4fC4ubT2fUS@001fec2a`
+in `/clean/rhel3_wildcat_dri` shows the exact AVP input layout: unsigned-short
+indices select `[s, t, rgba8, x, y, z, w]`, emitted with IVA `0x70017600`.
+`__TCVertex4f@00136b74` copies all four position words unchanged, while
+`__TCCheckForIVAModeTransition@001b71ac` sets position bits `0x600` and a
+16-byte position stride. The vendor kernel transports the resulting command
+records through DMA. [Saved decompilation and producer/consumer evidence](../findings/avp-20261114/ghidra-xyzw/README.md).
+
+**[HW]** ABI 1.115 accepts the five- and seven-word packed XYZW layouts on
+unlit, unfogged, filled triangle lists, without user clipping or multisampling,
+and with zero or one ordinary 2D texture. Mesa additionally requires aligned
+FLOAT4 positions, passthrough RGBA8/BGRA8 colour, an aligned identity float2
+texture input when textured, and a position transform without an independent
+affine bias. Unsupported states retain the draw-module fallback. The existing
+shader verification checks all four input components, including non-unit and
+signed w. `WILDCAT_XYZW=0` disables this path; ABI below 1.115 also disables it.
+
+Raw DRM tests at uniform, varying and large w matched an equivalent XYZ image
+with zero differing pixels. `glwcxyzw` compares nine native cases and three
+explicit fallback cases against both software vertices/native rasterization
+and full software rendering. It exercises matrix transformation, near/side/eye
+clipping, zero w, blending, and a following XYZ draw to catch stale formats;
+stable interior RGB and depth comparisons pass. The gate includes this probe.
+[Implementation and captures](../findings/avp-20261114/xyzw/IMPLEMENTATION.md).
+
+These comparisons also exposed a pre-existing texture-perspective error in the
+software-vertex/native-raster path: the draw module's viewport position stores
+`1/clip_w` in channel 3, which the old packer discarded. For the supported
+single-2D-unit projective path, Mesa now multiplies `(s,t,r,q)` by that reciprocal
+before packing, retaining perspective interpolation after the position has
+already been divided on the host.
 
 ---
 
@@ -638,7 +674,7 @@ The x/y centre addition is done in **double** precision against the constant `40
 the Solaris `ogl_ifb_eval_vp_xform` transaction does **[VENDOR]**.
 
 The z operands are the RHEL3 Linux driver's, and they differ from Solaris' by a factor of two. The
-RHEL3 formula is `half = (double)dwDepthMaxValue * 0.5` with `dwDepthMaxValue = 0xffffff00`, giving
+RHEL3 formula is `half = (double)depth_max_value * 0.5` with `depth_max_value = 0xffffff00`, giving
 `ZScale = ZCentre = 2147483520.0` and mapping NDC z `[-1,1]` onto `[0, 0xffffff00]` — the same range
 the depth CLEAR path writes **[VENDOR]**. Using Solaris' halved value instead puts every fragment at
 half the depth the clear wrote: invisible while a frame clears depth to 1.0, and wrong the moment
@@ -698,7 +734,7 @@ facing form with `0x100` (or `0x300`) even though nothing is culled.
 
 `front_ccw` here is the winding expressed in the hardware's **device space**, which is bottom-origin
 and therefore the same space `glFrontFace` is defined in **[HW]**. It is "the inverse of the vendor's
-`glimFrontFace`" only in the sense that `front_ccw` true picks the word the vendor emits for
+front-face state" only in the sense that `front_ccw` true picks the word the vendor emits for
 `GL_CW`. A host whose own front-face flag is stated in a *top-origin* framebuffer space — as a
 Gallium state tracker's is, because it flips the flag for a bottom-origin target — must undo that
 flip first: the reference client takes `front_ccw = flip_y ? rast->front_ccw : !rast->front_ccw`,
@@ -736,7 +772,7 @@ front / back = 0xc6 for the culled winding, base otherwise
 **`0xc6` means "discard this face"** — measured: with `0xc6` in both slots a two-unit draw paints
 nothing at all, and with it in one slot exactly that winding vanishes **[HW]**.
 
-The vendor's condition is literally `dwVertexOutputFunction == 0xbe`, which is the *unlit*,
+The vendor's condition is literally `vertex_output_function == 0xbe`, which is the *unlit*,
 *unfogged* textured value: a lit or fogged textured draw carries `0xbf`
 ([§9.13.4](#9134-the-vertex-output-function-register-45)) and takes the base `0xc4`. The reference
 client follows that literal (`drm-wildcat/wildcat_3d_client.h`, `wc3c_cull_functions_out`) and, as
@@ -798,7 +834,7 @@ displaced, packed into register 41 **[VENDOR]**:
 ```c
 packed = points | lines << 6 | triangles << 12 | quads << 18 | polygon << 24;
 /* emit {0x1c014801, packed} */
-activeVertexExecAddresses[*] = 0x79000401;   /* routine 0x24 for EVERY class */
+active_vertex_exec_addresses[*] = 0x79000401;   /* routine 0x24 for EVERY class */
 ```
 
 The reference client builds the same word (`wc3c_clip_packed_ids`) with the triangle id repeated in
@@ -811,7 +847,7 @@ before the override.
 
 This is the fact a driver most needs and the one the vendor's own naming gets wrong. The vendor
 stores its planes in **eye** space (`glClipPlane` multiplies by the inverse modelview at call time)
-and its state-frame field is called `aEyeClipPlanes` — yet it sends **no modelview** for a pure clip
+and the vendor treats them as eye-space planes — yet it sends **no modelview** for a pure clip
 state, because the clip-plane condition is not in the modelview-emission list **[VENDOR]**.
 
 The probe `drm-wildcat/tests/probe/glwcclip.c` settled it by choosing a plane for which the object,
@@ -878,8 +914,8 @@ term(GL_FILL)  = 0x00000002
 term(GL_LINE)  = 0x00800001
 term(GL_POINT) = 0x00800000
 
-w1 = base | term(front)                 /* dwFrontVertexMode */
-w2 = base | term(back)                  /* dwBackVertexMode */
+w1 = base | term(front)                 /* front_vertex_mode */
+w2 = base | term(back)                  /* back_vertex_mode */
 w3 = w1 & 0xff7fffff                    /* ...NoLine */
 w4 = w2 & 0xff7fffff
 w5 = w1 & 0xff7ffffc                    /* ...Fill: the bare base */
@@ -950,15 +986,15 @@ reads the interior, the three edge midpoints, the three vertices, and the rows b
 `__TC3ValidateFunctions` serves `GL_POINT_SMOOTH` under a POINT face with two changes **[VENDOR]**:
 the raster output becomes `0xb5` in both words, and clip output word 1 becomes `0x9c` (`0x9d` with
 polygon offset armed) while word 2 keeps the table row. The point packet takes the smooth diameter
-cap and the Cougar point mode the smooth value 0 (`__TC3ValidateRasterization@00138a5a`).
+cap and the Cougar point mode the smooth value 0 (`__TC3ValidateRasterization`).
 
 The routine is the part that matters **[HW]** (`drm-wildcat/tests/probe/glwcpoly.c`, arm
 `pointsmooth`, size 2.5). On the ordinary routine `0x10` the face draws **one-pixel** points. On the
 cull octet (`0x1a` untextured, `0x1b` with one 2D unit) the 7×7 pixels round every vertex equal what
 smooth `GL_POINTS` draw at the same positions, pixel for pixel. So the reference stack runs the cull
 octet here. The vendor's own route there is vertex-state mask bit `0x40`, which `__TC3ValidateFunctions`
-sets only for multisampling or `dwEnableFlags & 0x40` beside a non-FILL face. That enable bit is written
-by `__C3ValidateRasterizationRegisters@00102f30` when a raster word carries the polygon-offset bit (`0x40`;
+sets only for multisampling or `enable_flags & 0x40` beside a non-FILL face. That enable bit is written
+by `__C3ValidateRasterizationRegisters` when a raster word carries the polygon-offset bit (`0x40`;
 `0x80` too when the factor is not 1), and no point-smoothing writer of it is known. A GL_POLYGON keeps the draw module here, because its unfilled routine `0x25` is a
 different table image ([§9.9.3](#993-routine-0x25)).
 
@@ -1073,7 +1109,7 @@ run and the lit pixels against the draw module's.
 
 ### 9.9.6 Filled quads and quad strips
 
-`__TC3FillVertexExecAddressTable@001399ba` gives triangles, triangle strips, triangle fans, quads and
+`__TC3FillVertexExecAddressTable` gives triangles, triangle strips, triangle fans, quads and
 quad strips **one** execution word in every state; only the polygon slot changes, to `0x25`, under a
 non-FILL mode **[VENDOR]**. So a filled quad list or quad strip runs the very routine a triangle list
 of the same state runs. Only the begin header changes, and a quad costs four vertices instead of six.
@@ -1146,7 +1182,7 @@ state holds and the draw has at least four vertices, or five where the packed co
 otherwise apply (below five, the 4-word packed list is the smaller payload). Strips go in packets of
 at most 510 vertices, an even number, so each restart keeps the winding parity. Fans go in packets of
 at most 511 and restart on the hub followed by the previous packet's last vertex, the vendor's own
-restart rules (`__glim_DrawArrays@000a1422`) **[VENDOR]** with larger batches.
+restart rules (`__glim_DrawArrays`) **[VENDOR]** with larger batches.
 `WILDCAT_NATIVE_STRIPS=0` decomposes them again, and the exit census reports the native draws and the
 vertices saved.
 
@@ -1365,9 +1401,9 @@ and hands the draw to the host when the scan fails.
 ### 9.10.6 The engine clamps the vertex colour
 
 GL clamps each vertex colour to [0,1] before interpolation (`GL_CLAMP_VERTEX_COLOR`, on by default).
-The vendor never does that on the host. `__TCColor4f_RGB@0013479c` copies the four float arguments
-into the stream verbatim: plain `MOV`s at `001347c5`–`001347dd` into the current vertex, and at
-`001347f8`–`00134811` after a `0x30004004` colour command **[VENDOR]**. The engine does the clamping.
+The vendor never does that on the host. `__TCColor4f_RGB` copies the four float arguments
+into the stream verbatim: plain moves into the current vertex, and again
+after a `0x30004004` colour command **[VENDOR]**. The engine does the clamping.
 
 `drm-wildcat/tests/probe/glwcclamp.c` measures where. It runs with the host clamp off
 (`WILDCAT_COLOR_CLAMP=0`), and a stream dump shows the raw 2.0 and −1.0 words reaching the engine
@@ -1402,12 +1438,12 @@ that state never reaches the engine natively today.
 ### 9.10.7 The Cougar flat bit
 
 Geometry-mode bit 0 ([§8.6.1](08-command-stream.md)) is the vendor's GL_FLAT.
-`__C3ValidateSystem@00102964` tests the shade-model dirty bit (`0x200`, at `00102b53`), reads the shade
-model (`00102b5f`), ORs 1 into `dwTcGeometryMode` for `GL_FLAT` (`0x1d00`) and clears it otherwise, and
-sends the word as the `0x61000001` record (`00102d3e`) **[VENDOR]**. Its two companions are the flat
-clip-output rows — `__TC3ValidateFunctions@0013a103` adds 8 to the index
+`__C3ValidateSystem` tests the shade-model dirty bit (`0x200`), reads the shade
+model, ORs 1 into its geometry-mode word for `GL_FLAT` (`0x1d00`) and clears it otherwise, and
+sends the word as the `0x61000001` record **[VENDOR]**. Its two companions are the flat
+clip-output rows — `__TC3ValidateFunctions` adds 8 to the index
 ([§9.10.2](#9102-the-clip-output-function-registers-30-31)) — and, under multisampling, raster output
-`0xb8` (`@00139f94`) **[VENDOR]**.
+`0xb8` **[VENDOR]**.
 
 What the bit does, measured with `drm-wildcat/tests/probe/glwcflat.c` **[HW]**:
 
@@ -1419,7 +1455,7 @@ What the bit does, measured with `drm-wildcat/tests/probe/glwcflat.c` **[HW]**:
 - A triangle clipped by the far plane keeps its provoking colour, also when the provoking vertex is
   the one clipped away: the flat clip rows carry it onto the vertices the clip makes.
 
-The vendor's own display lists agree: under `GL_FLAT`, `__TCle_ExecuteBlock@00165dc0` sends a
+The vendor's own display lists agree: under `GL_FLAT`, `__TCle_ExecuteBlock` sends a
 sub-list that was stripified through `__TCHostProcessSubListRedress`, which replays every triangle in
 its original corner order — a strip would have moved the last corner **[VENDOR]**.
 
@@ -1513,7 +1549,7 @@ side instead **[VENDOR]**.
 | `[7:4]` | unit 0's texture wrap nibble, written by `__TC3ValidateTexturing`: bit 4 wrap S, bit 5 wrap T and bit 6 wrap R each `GL_REPEAT`, bit 7 "the unit-0 texture is 4D" |
 | `8` | two-sided lighting |
 | `9`, `10` | unknown — no vendor writer seen |
-| `[16:11]` | the active light count — six bits: `__TC3ValidateLightParameters@0013843c` writes it as `(glc & 0xfffe07ff) \| count << 11`, so 32 lights set bit 16 |
+| `[16:11]` | the active light count — six bits: `__TC3ValidateLightParameters` writes it as `(glc & 0xfffe07ff) \| count << 11`, so 32 lights set bit 16 |
 
 The register is composed by several validators in the vendor and therefore has to be composed *in
 full* by a driver that writes it — the light count shares it with the texture wrap nibble. The
@@ -1644,11 +1680,11 @@ than one to the complex class, and why a driver must either follow it or refuse.
 `__C3ValidateSystem` writes the deciding flag last **[VENDOR]**:
 
 ```c
-if (!bLightingEnabled) ef &= ~0x200000;                          /* OBJECT space */
-else if ((!bNormalizeEnabled || dwPositionalLightMask == 0) && dwSpotLightMask == 0 &&
-         dwAttenuatedLightMask == 0 && LocalViewer == 0 && RGB && (ef & 0x7000) == 0) {
-    flags = pModelViewMatrix->dwFlags;
-    if (bNormalizeEnabled && (flags & 0x20)) ef &= ~0x200000;     /* OBJECT space */
+if (!lighting_enabled) ef &= ~0x200000;                          /* OBJECT space */
+else if ((!normalize_enabled || positional_light_mask == 0) && spot_light_mask == 0 &&
+         attenuated_light_mask == 0 && LocalViewer == 0 && RGB && (ef & 0x7000) == 0) {
+    flags = model_view_matrix->flags;
+    if (normalize_enabled && (flags & 0x20)) ef &= ~0x200000;     /* OBJECT space */
     else if (flags & 4)                      ef &= ~0x200000;     /* OBJECT space */
     else                                     ef |= 0x200000;      /* eye space */
 } else ef |= 0x200000;                                           /* eye space */
@@ -1656,8 +1692,8 @@ else if ((!bNormalizeEnabled || dwPositionalLightMask == 0) && dwSpotLightMask =
 
 Bit `0x200000` **set** is the eye-space class; cleared is object space. In plain terms: with no
 positional/spot/attenuated light, no local viewer, no normal-consuming texgen (`ef & 0x7000`), RGB
-mode, and a modelview whose own classification flags say it is an ordinary transform (`dwFlags & 4`,
-or `dwFlags & 0x20` under `GL_NORMALIZE` — what those two flag bits classify is not decoded here),
+mode, and a modelview whose own classification flags say it is an ordinary transform (`flags & 4`,
+or `flags & 0x20` under `GL_NORMALIZE` — what those two flag bits classify is not decoded here),
 the vendor lights in **object space with host-transformed light vectors and no matrices at all**.
 Anything else takes the eye-space class.
 
@@ -1848,6 +1884,27 @@ above `0x10` takes fog through the light function.** A fogged complex draw witho
 at a *constant* (measured at 0.76 × base at every distance) with the texel otherwise untouched
 **[HW]**. Restated as a rule of thumb: *a constant fog factor is this register*.
 
+**Without it, a fogged, culled draw hangs the engine.** On routines `0x1a`, `0x1b` and `0x22`, with
+back-face culling enabled, a fogged stream that never loaded register 50 hangs the geometry engine
+before the first triangle is rasterised. That holds untextured and with a 2D texture, and with or
+without texcoord words. The same streams with `{0x1c019001, 0x88}` draw fogged and culled, and `0x1b`
+with culling disabled draws without the register **[HW]**. Such a stream runs on whatever value an
+earlier client left in the register ([§9.2.3](#923-what-is-sticky)); what in that value the cull
+path depends on is not known. The reference kernel refuses a fogged primitive that did not send
+register 50 on every routine except `0x10` (`drm-wildcat/wildcat_main.c`, `wc_check_cmd_entry`):
+
+```c
+		if (validation->light_function_seen ?
+		    (!lit && validation->light_function !=
+			    (validation->fog ? 0x88u : 0u)) :
+		    (validation->fog && exec_fn != WC_TC_EXEC_TRI))
+			return -EINVAL;
+```
+
+`tests/probe/wc3dfogcull.c` checks both halves: routine `0x10` still fogs without the register, the
+hanging stream is refused, and `0x1b` with the register draws fogged and culled, untextured and
+textured. [Evidence](../findings/isa_rediscovery/fogcull_2026-11-20/README.md).
+
 Conversely, register 50 does **not** gate the simple lit routine's lighting: `0x12` lit correctly with
 the function set to `0` **[HW]**.
 
@@ -1965,15 +2022,15 @@ the index form.
 **Geometry side** (`__TC3ValidateFragment`):
 
 ```
-{0x1c41a002, flFogScale,  flFogDerivedBias}     registers 52, 53
-{0x1c41b002, flFogOffset, flFogBias}            registers 54, 55
-bLightFunctionSelector |= 0x10                  (0x88 through register 50)
+{0x1c41a002, fog_scale,  fog_derived_bias}     registers 52, 53
+{0x1c41b002, fog_offset, fog_bias}            registers 54, 55
+light_function_selector |= 0x10                  (0x88 through register 50)
 ```
 
 **The scale and bias are computed in the first and emitted by the second.** With `GL_FOG_OFFSET_SGIX`
 not exposed the offset is zero and the derived bias collapses to the bias.
 
-The vertex mode gains `WC_TC_VERTEX_MODE_FOG` (`0x00400000`) from the same `bFogEnabled` **[VENDOR]**.
+The vertex mode gains `WC_TC_VERTEX_MODE_FOG` (`0x00400000`) from the same fog-enabled flag **[VENDOR]**.
 
 ### 9.15.2 The coordinate and the ramp
 
@@ -2197,7 +2254,7 @@ The texture matrix lives at registers 94..109 (unit 1: 130..145), loaded by `0x1
 `0x1d041010` and transposed into the frame like the MVP.
 
 The vendor's order within one unit is the matrix, the planes (when a coordinate is linear), then the
-codes **[VENDOR]** (`__TC3ValidateTexturing@00138dc4`). A non-identity matrix sets vertex-state mask
+codes **[VENDOR]** (`__TC3ValidateTexturing`). A non-identity matrix sets vertex-state mask
 bit `0x80` exactly as texgen does (`(ef & 0x300) && (ef & 0x80600)`, [§9.3.3](#933-the-execution-word-and-the-per-class-slots)),
 so a live matrix is complex-class state on its own.
 
@@ -2269,10 +2326,10 @@ sphere.st = r.st / (2 |r + (0,0,1)|) + 1/2
 ### 9.16.6 Lighting beside texgen
 
 A lit draw whose texgen consumes the normal runs in the vendor's **eye-space** lighting class
-**[VENDOR]**: `__C3ValidateSystem@00102964` sets `dwEnableFlags` bit `0x200000` whenever a texgen
-coordinate consumes the normal (`ef & 0x7000`), so `__TC3ValidateLighting@0013814c` picks light
-function nibble 4, `__TC3LightFunctionsTable[4]` = **`0x82`**; `__TC3ValidateGeometry@001375b6`
-loads the real modelview and normal matrix, and `__TC3ValidateLightParameters@0013843c` fills the
+**[VENDOR]**: `__C3ValidateSystem` sets enable-flags bit `0x200000` whenever a texgen
+coordinate consumes the normal (`ef & 0x7000`), so `__TC3ValidateLighting` picks light
+function nibble 4, `__TC3LightFunctionsTable[4]` = **`0x82`**; `__TC3ValidateGeometry`
+loads the real modelview and normal matrix, and `__TC3ValidateLightParameters` fills the
 light table with the eye-space light vectors.
 
 The stream a lit texgen draw needs **[HW]** (`drm-wildcat/tests/probe/glwctexgen.c`, arm
@@ -2298,7 +2355,7 @@ draw module. `WILDCAT_LIT_TEXGEN` picks the form: 2 (`0x82`, default), 1 (`0x81`
 ### 9.16.7 Fog, multisampling and clipping beside texgen
 
 Texgen and a live texture matrix set the complex bit `0x80` of the vertex-state mask; what else the
-state sets decides the routine through `__TC3VertexFunctionTable@0022fb60` **[VENDOR]**: `0x80..0x87`
+state sets decides the routine through `__TC3VertexFunctionTable` **[VENDOR]**: `0x80..0x87`
 → `0x20`, `0x88..0xbf` (culling or differing faces) → `0x22`, `0xc0..0xff` (the multisample bit `0x40`
 beside it) → `0x21`. Fog changes only the "texture or fog" bit, which the complex rows ignore. A user
 clip plane overrides every class with routine `0x24` and hands the displaced routines to it through

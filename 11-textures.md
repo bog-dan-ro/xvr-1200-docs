@@ -26,7 +26,7 @@ texel payload bytes are never swapped at all ([§11.5.6](#1156-texel-byte-order)
 Texture storage is a **separate address space with no base**. Every texture address is an offset
 inside that space; no VRAM base, aperture base or PCI address is ever added anywhere in the path.
 The RHEL3 Linux kernel driver seeds each Cougar's free list with a single extent `{address 0,
-size >> 11}` and never adds an offset to it **[VENDOR]** (`C3InitTextureMachine@00025aa8`). A
+size >> 11}` and never adds an offset to it **[VENDOR]** (`C3InitTextureMachine`). A
 consequence worth stating up front: a bad texture address cannot reach the framebuffer, which is why
 the reference kernel driver is willing to accept client-named texture addresses at all
 (`drm-wildcat/wildcat_main.c`, the comment above `wildcat_texture_ioctl()`).
@@ -89,7 +89,7 @@ The second feature word, `drm_wildcat_get_info.features2`, carries bit 11,
 and their `textureMemoryFormat` in a `CMD_STATE_TEXTURE` configuration word.
 
 Two size reports accompany them: `max_texture_bytes` (the upload ceiling,
-[§11.5.7](#1157-the-two-size-ceilings)) and `tex_pool_bytes` (the addressable pool,
+[§11.5.7](#1157-the-size-ceiling)) and `tex_pool_bytes` (the addressable pool,
 [§11.2.2](#1122-mirrored-allocation-and-why-the-addressable-space-is-half-the-fitted-memory)).
 
 ---
@@ -99,7 +99,7 @@ Two size reports accompany them: `max_texture_bytes` (the upload ceiling,
 ### 11.2.1 Capacity from the board strap
 
 The amount of texture memory is a board strap at BAR1 `0x32e0`, decoded as `(byte >> 2) & 0xf`
-**[VENDOR]** (`WCDetermineWildcat4Configuration@00010d59` in the RHEL3 DDX; transcribed in
+**[VENDOR]** (`WCDetermineWildcat4Configuration` in the RHEL3 DDX; transcribed in
 `drm-wildcat/wildcat_main.c`, `wc_texmem_from_strap()`):
 
 | Nibble | Size | Nibble | Size |
@@ -113,28 +113,28 @@ the vendor DDX fail its probe; the reference driver treats it as "no pool" for t
 guessing would hand out addresses past the end of real memory.
 
 **The value is per Cougar, not per board** **[VENDOR]**: `C3InitTextureMachine` seeds *every*
-Cougar's free list with the whole `dwTextureMemorySize >> 11` and nothing divides by the Cougar
+Cougar's free list with the whole `texture_memory_size >> 11` and nothing divides by the Cougar
 count. On a two-Cougar XVR-1200 the strap reads 128 MB, and the board is specified with 256 MB of
 texture memory — 2 x 128 MB, which is what confirms the reading **[HW]**.
 
 ### 11.2.2 Mirrored allocation, and why the addressable space is half the fitted memory
 
 In the vendor's allocation mode 0 the layout is **mirrored**: one allocation is tracked once, and
-one transfer broadcasts the same texels into every Cougar at the *same* address. `C3TexSetMasks@00025f23`
+one transfer broadcasts the same texels into every Cougar at the *same* address. `C3TexSetMasks`
 yields `loadMask = 3` for two Cougars in single-display mode, and the per-Cougar route word is
-`HScreen[head].dwSubsystemMask | 0x5c000000`, which for head 0 with two subsystem bits per head is
+the head's subsystem mask `| 0x5c000000`, which for head 0 with two subsystem bits per head is
 also 3 **[VENDOR]**. Both Cougars then rasterise, each able to sample the image.
 
 So on a 2 x 128 MB board the *addressable* texture space is 128 MB, and the reference kernel driver
 reports exactly that in `drm_wildcat_get_info.tex_pool_bytes`. Using the two halves as one 256 MB
-space is the vendor's split/local allocation mode (`C3SwitchTextureAllocMode@00026424`), which the
+space is the vendor's split/local allocation mode (`C3SwitchTextureAllocMode`), which the
 reference driver deliberately does not implement.
 
 ### 11.2.3 Blocks and the address unit
 
 One allocator block is **2048 bytes**, and the hardware address register counts **4-byte units**, so
-one block advances an address by `0x200` **[VENDOR]** (`CGTexGetFromFreeListCommon@0002570d` and
-`CGTexReturnToFreeList@000258ac` compute `blocks * 0x200 + address` throughout). In
+one block advances an address by `0x200` **[VENDOR]** (`CGTexGetFromFreeListCommon` and
+`CGTexReturnToFreeList` compute `blocks * 0x200 + address` throughout). In
 `drm-wildcat/wildcat_kms.h`:
 
 ```c
@@ -144,7 +144,7 @@ one block advances an address by `0x200` **[VENDOR]** (`CGTexGetFromFreeListComm
 ```
 
 The block footprint of an RGBA8 map is the tile count, and a tile is exactly one block
-**[VENDOR]** (`__CGCreateTextureMap@0012d1f4`; `drm-wildcat/wildcat_3d_bootstrap.h`):
+**[VENDOR]** (`__CGCreateTextureMap`; `drm-wildcat/wildcat_3d_bootstrap.h`):
 
 | Target | Blocks | Tile |
 |---|---|---|
@@ -177,8 +177,8 @@ to a height-one 2D map and never uses either.
 Each Cougar's texture memory is **two banks**. Address bit 31 selects bank 1 and bits [30:0] are a
 **bank-local** offset in 4-byte units, so bank 1 starts at hardware address `0x80000000` and *not*
 at a linear half-span **[VENDOR]**. The producer/consumer pair is in the Solaris `jfb` kernel driver:
-`ifb_ioctl_tex_alloc@0010b390` allocates from two independent resource maps and stores
-`bank-local dword offset | (bank << 31)`, and `ifb_ioctl_tex_free@0010bbb0` extracts bit 31, masks
+`ifb_ioctl_tex_alloc` allocates from two independent resource maps and stores
+`bank-local dword offset | (bank << 31)`, and `ifb_ioctl_tex_free` extracts bit 31, masks
 it off and returns the local offset to the selected map.
 
 The reference driver keeps a linear allocator internally and converts at the boundary
@@ -282,7 +282,7 @@ The reference allocator is the vendor allocator's degenerate case (`drm-wildcat/
 - **best fit**, ties broken by the lowest address, so the pool stays packed low;
 - splitting at plain block granularity from the low end;
 - freeing **coalesces against both neighbours**, the free list being kept in address order
-  (`CGTexReturnToFreeList@000258ac` walks its list the same way) **[VENDOR]**;
+  (`CGTexReturnToFreeList` walks its list the same way) **[VENDOR]**;
 - allocations are owned by the file that made them and released on `postclose`
   (`wc_tex_release_file()`), or a crashed client would leak texture memory until module unload.
 
@@ -302,9 +302,9 @@ LRU eviction search — eviction lives in the GL client, which knows the access 
 
 `DRM_WILDCAT_FEATURE_TEX_LEVEL_BANK` (bit 40) makes ALLOC honour `level`: the allocation is carved
 from texture bank `level & 1` when that bank has room, so consecutive mip levels land in alternate
-banks. That is the vendor's own placement rule **[VENDOR]**: `C3TexAllocateBlock@00027094` hands the
-previous level's address, masked by `dwTextureAddressMask`, to the free-list search, and
-`CGTexGetFromFreeListCommon@0002570d` **prefers a block whose masked address differs** from it (an
+banks. That is the vendor's own placement rule **[VENDOR]**: `C3TexAllocateBlock` hands the
+previous level's address, masked by its texture address mask, to the free-list search, and
+`CGTexGetFromFreeListCommon` **prefers a block whose masked address differs** from it (an
 exact-size non-matching block wins immediately; a matching one is only the fallback).
 
 `wc_tex_pool_take()` best-fits inside the preferred bank's part of each free extent, carving at the
@@ -372,10 +372,10 @@ The pool is visible at runtime in the driver's debugfs state file:
 
 ### 11.4.1 The eight native texture-memory formats
 
-`CGTexelFormatEntry` is 12 bytes — `dwBytesPerTexel`, `dwRestoreFormatBits`, `dwSaveFormatBits` —
+A texel-format entry is 12 bytes — bytes per texel, restore format bits, save format bits —
 and `__CGTexelFormatTable` holds eight of them **[VENDOR]** (RHEL3 kernel `.data`; the `+4`/`+8`
-split is pinned by the displacements `C3RestoreMap@00026b40` reads `table+4` and
-`C3SaveMap@00026836` reads `table+8`):
+split is pinned by the displacements `C3RestoreMap` reads `table+4` and
+`C3SaveMap` reads `table+8`):
 
 | `systemMemoryFormat` | bytes/texel | restore bits | save bits | meaning |
 |---:|---:|---|---|---|
@@ -401,9 +401,9 @@ The DRI's own raster-upload format table and the kernel's DMA-restore table agre
 both vendor upload paths emit the same format word **[VENDOR]**.
 
 **The `0x36`/`0x42` word describes the HOST data; the configuration word the texture memory.** The
-DRI builds the upload word as `__CGPixelFormatTable[format][type] | level << 8 | 0x36000000`,
-indexed by the GL format and type of the *source pixels* (`__TCDrawTexels@0016ba00`), and its
-readback word the same way from the caller's format and type (`__TCReadTexels@0016c7e0`); the
+DRI builds the upload word as a pixel-format table entry `[format][type] | level << 8 | 0x36000000`,
+indexed by the GL format and type of the *source pixels* (`__TCDrawTexels`), and its
+readback word the same way from the caller's format and type (`__TCReadTexels`); the
 configuration word carries the map's own `textureMemoryFormat`
 ([§11.6.4](#1164-the-configuration-word)) **[VENDOR]**. In the format bits:
 
@@ -432,7 +432,7 @@ and an RGBA8 map read as LA8 takes L from R. `tests/wc3dtex` mode `formats` is t
 
 ### 11.4.2 The GL internal-format mapping
 
-`__CGMapTextureInternalFormat@0012ccc4` maps 42 GL internal-format enums onto those native classes
+`__CGMapTextureInternalFormat` maps 42 GL internal-format enums onto those native classes
 through a 20-byte-per-entry table, **clamping the requested bit width to the nearest class the
 hardware has** — down for anything above 8 bits per channel, up to the smallest native class for
 anything below it **[VENDOR]**:
@@ -456,7 +456,7 @@ configuration word carries no format term at all.
 ### 11.4.3 No compressed class
 
 There is **no native compressed texture format** **[VENDOR]**. All the vendor's generic compressed
-entry points were decompiled: `glCompressedTexImage1D/2D/3D/4D`, all four compressed subimage
+entry points were examined: `glCompressedTexImage1D/2D/3D/4D`, all four compressed subimage
 variants, and `glGetCompressedTexImage`. They reject the specific compressed enums `0x84e9..0x84ee`,
 and for an otherwise accepted call they fall through to ordinary `TexImage`/`TexSubImage` using the
 bound level's source format. Generic `GL_COMPRESSED_*` is therefore a software-decompression class,
@@ -537,6 +537,12 @@ through the RGBA8 decode **[HW]** (`glwctexfmt bench`). Other sources take the R
 are packed after; for RGBA8 itself the per-texel walk is skipped whenever it cannot change
 anything — an identity swizzle, no LATC repair and no bitmap mask
 (`wildcat_vbuf_swizzle_is_identity()`) — and `PIPE_FORMAT_R8G8B8A8_UNORM` is copied row by row.
+Three 32-bit layouts are converted a word per texel instead of through Mesa's generic per-texel
+unpack: `B8G8R8X8_UNORM`, the XRGB8888 window buffer of a Wayland client, and
+`A8R8G8B8_UNORM`/`X8R8G8B8_UNORM`, which is X's own 32-bit pixel on this big-endian host and
+therefore what a texture-from-pixmap binds — an X compositor's whole-screen buffer, every frame. An
+RGB (`XYZ1`) view of them has its alpha forced to one in the same pass, so the per-texel walk is
+skipped for it too. A misaligned row keeps a byte loop, because sparc64 traps a misaligned word.
 
 The legacy base format is invisible in the stored image, so it has to be recovered from the
 compiled fragment program instead — [§11.10.4](#11104-recovering-the-environment-from-a-fragment-program).
@@ -553,7 +559,7 @@ The vendor has two ways to get texels into texture memory **[VENDOR]**:
 1. a **raster** path used by the first `glTexImage2D`, which rasterises texels through an inline
    pixel-request packet with the data embedded in the command stream (and chunks a row into column
    groups for wide images); and
-2. a **DMA restore** path (`C3RestoreMap@0002699f`), used for eviction recovery, which is a plain
+2. a **DMA restore** path (`C3RestoreMap`), used for eviction recovery, which is a plain
    command block followed by a texel payload.
 
 The reference driver transcribes **the second**. The raster path's per-row column chunking is a
@@ -623,16 +629,16 @@ A PassThrough segment's word count lives in a 22-bit field, so one segment reach
 A larger map — or, for the reference driver, one larger than a transfer buffer — is streamed as
 further **bare** segments: the header and address are established once, and each continuation is a
 single envelope word `0x00400000 | payload_words` followed by more texels. That is the vendor's own
-split, quoted in the builder's comment from `C3RestoreMap@0002699f` **[VENDOR]**:
+split, quoted in the builder's comment from `C3RestoreMap` **[VENDOR]**:
 
 ```c
- *   words = (dwByteCount >> 2) + dwImmWordCount - 1;
+ *   words = (byte_count >> 2) + imm_word_count - 1;
  *   if (words < 0x400000) { envelope = words | 0x400000; CGStartDma(); }
  *   else {
- *           dwByteCount   = (0x400000 - dwImmWordCount) * 4;
+ *           byte_count   = (0x400000 - imm_word_count) * 4;
  *           ...
- *           dwImmWordCount = 1;                -- from here, just an envelope
- *           for (left = size - dwByteCount; left; left -= dwByteCount) { ... }
+ *           imm_word_count = 1;                -- from here, just an envelope
+ *           for (left = size - byte_count; left; left -= byte_count) { ... }
  *   }
 ```
 
@@ -640,7 +646,7 @@ split, quoted in the builder's comment from `C3RestoreMap@0002699f` **[VENDOR]**
 
 Seventeen words, and **no data words belong to the block** — the caller follows it with a
 device-to-host read descriptor of the requested format's `width*height*depth*bytes`, rounded up to a
-word (`wc3d_build_texture_readback()`, from `C3SaveMap@000266db`):
+word (`wc3d_build_texture_readback()`, from `C3SaveMap`):
 
 | Word | Value |
 |---:|---|
@@ -664,7 +670,7 @@ any format and the engine converts ([§11.4.1](#1141-the-eight-native-texture-me
 ### 11.5.6 Texel byte order
 
 **The command stream carries the client's byte sequence verbatim.** Every copy arm of the vendor's
-tile writer is a plain `memcpy` with no swizzle and no swap **[VENDOR]** (`__TCDrawPixelsTiles@00163fc6`),
+tile writer is a plain `memcpy` with no swizzle and no swap **[VENDOR]** (`__TCDrawPixelsTiles`),
 so the staging buffer is R, G, B, A bytes in ascending address order, rows top first. The reference
 kernel driver therefore `memcpy`s the payload and does **not** byte-swap it, while command *words*
 keep their single `cpu_to_le32`:
@@ -688,26 +694,26 @@ reference driver does not use them.
 Texels are delivered **host-linear, row-major**. The 16x32, 32x32 (or 8x8x8, 16x8x8) tiling of
 [§11.2.3](#1123-blocks-and-the-address-unit) is an allocation granularity only and is not
 host-visible; the hardware performs any internal tiling itself **[VENDOR]**
-(`__TCCalculateTileSize@00164758`). There is no row-pitch field anywhere in the path: the row stride
+(`__TCCalculateTileSize`). There is no row-pitch field anywhere in the path: the row stride
 is `width` times the format's bytes per texel by construction, which is why the ioctl insists on
 `data_size == width*height*depth*bytes`.
 
-### 11.5.7 The two size ceilings
+### 11.5.7 The size ceiling
 
-The directions are bounded by different things (`drm-wildcat/wildcat_dma.c`, `wc_tex_transfer()`):
+Both directions are bounded by the same thing (`drm-wildcat/wildcat_dma.c`, `wc_tex_transfer()`):
 
 ```c
 	if (upload) {
 		if (texel_bytes > WC_TEX_MAX_TEXEL_BYTES)
 			return -E2BIG;
-	} else if (texel_bytes > WC_TEX_MAX_READBACK_BYTES || ...
+	} else if (texel_bytes > WC_TEX_MAX_READBACK_BYTES) {
+		return -E2BIG;
 ```
 
 | Direction | Ceiling | Why |
 |---|---|---|
 | UPLOAD | `WC_TEX_MAX_TEXEL_BYTES` = 2048 x 2048 x 4 = 16 MiB | what the sampler's configuration word can describe; the map is streamed as several segments |
-| READBACK, ABI < 1.98 | `WC_TEX_CHUNK_TEXEL_BYTES` = 2 MiB − `0x100` − `0x200` | the whole map lands in the DMA bounce in **one** device-to-host transfer |
-| READBACK, ABI >= 1.98 | `WC_TEX_MAX_TEXEL_BYTES` = 16 MiB | one whole-map `0x42` save is received through up to 64 chained 256 KiB DMA descriptors |
+| READBACK | `WC_TEX_MAX_READBACK_BYTES` = `WC_TEX_MAX_TEXEL_BYTES` | one whole-map `0x42` save; a map larger than the DMA bounce (2 MiB − `0x100` − `0x200`) is received through up to 64 chained 256 KiB DMA descriptors |
 
 `drm_wildcat_get_info.max_texture_bytes` reports the upload ceiling, and clients must read it rather
 than hardcode it. A pre-feature kernel reports 0, and the client then assumes the older
@@ -784,14 +790,14 @@ Names come from the vendor's own register-dump functions. `0x20ab`..`0x20ad` are
 dump, so they stay numeric — a proved *function* is not a vendor name.
 
 > **`CG_TXTBDRCLR` at `0x2099` is a vendor mislabel.** It takes the packed size/format/wrap word (the
-> vendors' own `dwTextureAddressMode` / `dwAddressMode`); the GL border colour is at `0x20ad`. Three
+> vendors' address-mode word); the GL border colour is at `0x20ad`. Three
 > producers in two independent vendor code bases agree **[VENDOR]**: the RHEL3 kernel's
-> `C3FillTextureFrame@00026220` fills `ICDTextureLoad` fields in wire order
+> `C3FillTextureFrame` fills `ICDTextureLoad` fields in wire order
 > `setupControl(+60), configuration(+48), lodClamp(+56), colorKey(+64), miscControl(+68), borderColor(+52)`
 > — deliberately *not* struct order, so the offsets pin the mapping; and Solaris
-> `ogl_ifb_bind_texture_obj@001378c4` emits `0x6227ffff` with `dwAddressMode` as the second payload
-> and `dwBorderColor` as the twentieth (bit 21), and its cube arm emits `0x622001ff` with
-> `dwBorderColor` again last. The vendor name is kept in the register table because it is what the
+> `ogl_ifb_bind_texture_obj` emits `0x6227ffff` with the address-mode word as the second payload
+> and the border colour as the twentieth (bit 21), and its cube arm emits `0x622001ff` with
+> the border colour again last. The vendor name is kept in the register table because it is what the
 > dumps print, and both dumps are one source, not two.
 
 ### 11.6.2 The six-register sampler group
@@ -812,11 +818,11 @@ source field*, so real hardware receives a stale dword there **[VENDOR]**.
 ### 11.6.3 The target-mode word
 
 ```
-dwTargetModeWord = target base | base level | last level << 4
+target mode word = target base | base level | last level << 4
                  | min-filter bits [10:8] | mag-filter bit [11]
 ```
 
-**[VENDOR]** (`__CGValidateTexture@001005f8`). Bases in
+**[VENDOR]** (`__CGValidateTexture`). Bases in
 [§11.7.1](#1171-the-target-table); filters in [§11.8.3](#1183-filter-codes). The base-level field
 is always 0 in the reference driver. A GL texture whose `GL_TEXTURE_BASE_LEVEL` is not zero is
 instead re-based on the host: the client uploads the view's first level as hardware level 0 and the
@@ -833,7 +839,7 @@ border<<31 | log2(depth)<<8 | log2(height)<<4 | log2(width)
 ```
 
 Three independent producers compose it identically **[VENDOR]**: the RHEL3 kernel's
-`C3RestoreMap@0002699f` (`C3RestoreDmaImmWords[8]`) and `C3FillTextureFrame@00026220`, and the DRI's
+`C3RestoreMap` and `C3FillTextureFrame`, and the DRI's
 `__TCImageCreateTextureMemory` (three `log2` calls, then `<<8` / `<<4` / OR). The reference
 composition is:
 
@@ -860,7 +866,7 @@ and the emitter ORs the map's `textureMemoryFormat` in from `wc3c_texture_state:
 | `0x30000000` | LA8, A8, L8 | 2 bytes |
 | `0x40000000` | I8 | 2 bytes |
 
-The values are the DRI's `__CGTextureInternalFormatTable@0022cac0` `dwHardwareFormat`
+The values are the DRI's `__CGTextureInternalFormatTable` hardware-format values
 ([§11.4.2](#1142-the-gl-internal-format-mapping)) **[VENDOR]**. A, L and LA share one class: the
 upload's restore bits decide which half each byte fills. The border bit is absent because the
 reference driver never uses GL texture borders.
@@ -873,7 +879,7 @@ reference driver never uses GL texture borders.
 
 A related trap on the reading side: the vendor's sampler validator read-modify-writes only the wrap
 fields of that word (`AND 0xf924ffff`, preserving bits [15:0] and [31:28])
-**[VENDOR]** (`__C3ValidateTexturing`, the read-modify-write at `00104bec`). So a bind frame whose *wrap contribution* is zero —
+**[VENDOR]** (`__C3ValidateTexturing`). So a bind frame whose *wrap contribution* is zero —
 which `GL_REPEAT` on every axis is — is not a zero word; the extents and format are still there.
 
 ### 11.6.5 The LOD clamp
@@ -915,7 +921,7 @@ than the sampler can hold.
 
 ### 11.7.1 The target table
 
-`__CGCreateTexture@0012d124` produces the target-mode base **[VENDOR]**:
+`__CGCreateTexture` produces the target-mode base **[VENDOR]**:
 
 | GL target | target-mode base | maps | command-stream target | vertex-mode target field | coord components |
 |---|---|---:|---:|---|---:|
@@ -967,7 +973,7 @@ A cube map is **six ordinary square 2D maps** of equal extent, format and border
 consecutive map slots 0..5 in +X, −X, +Y, −Y, +Z, −Z order — not a volume and not a hidden layout.
 Both vendors produce that layout **[VENDOR]**: the RHEL3 `__CGValidateTexture` cube arm walks the six
 faces at level stride `0x40`, requires an identical shape, and forms
-`dwTextureFrameMask = -1<<base ^ -2<<5` — bits 0..5, consecutive — which `C3FillTextureFrame` turns
+`texture_frame_mask = -1<<base ^ -2<<5` — bits 0..5, consecutive — which `C3FillTextureFrame` turns
 into `0x620001f8`; the Solaris `ogl_ifb_bind_texture_obj` cube arm emits `0x622001ff`, the same six
 slots plus the three sampler registers and the border colour.
 
@@ -1059,8 +1065,8 @@ carries its own, as the vendor's per-unit texture frames do
 whose sampler asks for mipmapping over a multi-level view diverts (`two-unit-mipmap=`), because each
 unit would bind level 0 alone.
 
-**A 3D level halves its depth too** **[VENDOR]**: `__CGValidateTexture@001005f8`'s completeness
-walk halves width, height and depth for every target but the cube, and `__CGTexture3DBlocks@0012d000`
+**A 3D level halves its depth too** **[VENDOR]**: `__CGValidateTexture`'s completeness
+walk halves width, height and depth for every target but the cube, and `__CGTexture3DBlocks`
 sizes each level in 8×8×8 tiles from its own extents. Each level is a 3D allocation of
 `wc_mip_extent(depth, i)` planes, read plane by plane and uploaded as one map; the kernel checks
 the depth with the other two extents. `glwcmip` draws a 32×32×32 chain with r held at 0.5 and reads
@@ -1069,7 +1075,7 @@ levels 0..3 exactly **[HW]**. Without `FEATURE2_MIPMAP_3D` a mipmapped multi-lev
 
 ### 11.8.3 Filter codes
 
-`dwTargetModeWord` bits [10:8] are the min-filter code and bit [11] the mag-filter code
+The target-mode word's bits [10:8] are the min-filter code and bit [11] the mag-filter code
 **[VENDOR]** (`__CGValidateTexture`: `minFilter < 0x2700 → table[minFilter & 1]`, else
 `table[2 + (minFilter & 3)]`; the table is `{0, 0x100, 0x400, 0x500, 0x600, 0x700}` and the mag table
 is `{0, 0x800}`):
@@ -1107,15 +1113,15 @@ hit path and the upload path, and it promotes the filter against `entry->levels`
 `GL_TEXTURE_MIN_LOD`/`MAX_LOD` become the LOD clamp of
 [§11.6.5](#1165-the-lod-clamp). Gallium's sampler LODs are relative to the view's first level, which
 *is* the entry's level 0, so no base-level term is added — unlike the vendor, whose configuration word
-carries the true level-0 extents and therefore must add `nBaseLevel`. The upper clamp is additionally
+carries the true level-0 extents and therefore must add the base level. The upper clamp is additionally
 capped against the resident chain: asking for a LOD past the last allocated level would sample an
 allocation that does not exist.
 
-**LOD bias is bits [23:15] of the target-mode word** **[VENDOR]**. `__CG3ComputeLODBias@000f7082`
+**LOD bias is bits [23:15] of the target-mode word** **[VENDOR]**. `__CG3ComputeLODBias`
 clamps `GL_TEXTURE_LOD_BIAS_EXT` to ±15.9375, takes `bias * 16` truncated toward zero as a signed
-nine-bit S4.4 and keeps it in the unit's `dwLodBiasControlBits`; `__CGAddUsingTextureFrame@00101da6`
-ORs that into `setupControl` beside `dwTargetModeWord`, which `C3FillTextureFrame@00026220` loads as
-register 0 of the `0x62380007` sampler group, and `__CGLoadTextureFrames@0010218e` reloads register
+nine-bit S4.4 and keeps it in the unit's LOD-bias control bits; `__CGAddUsingTextureFrame`
+ORs that into the setup-control word beside the target-mode word, which `C3FillTextureFrame` loads as
+register 0 of the `0x62380007` sampler group, and `__CGLoadTextureFrames` reloads register
 0 the same way per Cougar. Zero bias contributes no bits.
 
 The reference driver sends the sampler's `lod_bias` — the unit's and the object's, as the state
@@ -1223,14 +1229,14 @@ static inline uint32_t wc3c_tex_repeat_mask(uint32_t target, uint32_t wrap_s,
 
 The packet is `{0x1c453002, mask, 0x00000008}`. Only **unit 0's nibble** reaches the geometry
 lighting control (register 27, bits [7:4]): its producer is
-`glc = (glc & 0xffffff0f) | (local_30 & 0xf0)`, so unit 1's bits and the `0x80000000` flag are masked
+`glc = (glc & 0xffffff0f) | (mask & 0xf0)`, so unit 1's bits and the `0x80000000` flag are masked
 off there even though they do go out in register 166.
 
 ### 11.9.3 The border colour
 
 A packed RGBA8 word with **R in the low byte**, produced by the same clamp-and-round routine the
 vendor uses for the blend colour, the fog colour and the texture-environment colour
-**[VENDOR]** (`__glColorToULONG@00105b14`: each component clamped to [0,1] and rounded as
+**[VENDOR]** (`__glColorToULONG`: each component clamped to [0,1] and rounded as
 `x*255 + 0.5`, then R in bits [7:0], G [15:8], B [23:16], A [31:24]). It lands in register `0x20ad`
 and is consumed when wrap code 3 is selected.
 
@@ -1274,7 +1280,7 @@ distinct framing. Its header is
 ```
 
 and the mask is **sixteen** bits, where every bank load (`0x61`–`0x64`, `0x6e`) uses twenty-four
-**[VENDOR]**: the Solaris DDX tracer's command-stream validator `process_cougar@00051930` counts
+**[VENDOR]**: the Solaris DDX tracer's command-stream validator `process_cougar` counts
 `hdr & 0xffff` for `0x6d` and `hdr & 0xffffff` for the banks (`andn o0, g2, o0` with
 `g2 = 0xffff0000`). Stage `0xff` is broadcast — the RHEL3 kernel's own teardown word is `0x6dff0001`.
 
@@ -1327,7 +1333,7 @@ INTENSITY, on top of exactly the `GL_MODULATE` equation for the same format.
 **`GL_ADD` keeps the `GL_MODULATE` combine equation** for every base format and changes only the
 operand words: `0x8281` where `GL_MODULATE` has `0x21` for RGB, and for alpha only over INTENSITY
 (the one base format whose alpha GL adds). Over ALPHA it is the `GL_MODULATE` triple unchanged, as
-GL defines it **[VENDOR]** (`__C3ValidateTexturing@001037d6`, the `envMode == 0x104` arm). `0x8281`
+GL defines it **[VENDOR]** (`__C3ValidateTexturing`, the `envMode == 0x104` arm). `0x8281`
 is the ADD operation itself. The same function's `GL_COMBINE` arm builds exactly `0x8281` for a
 `GL_ADD` combine function at scale 1 with default operands, in its RGB function and in its alpha
 function alike. So the word is witnessed three times. Because the combine words are MODULATE's, the
@@ -1493,7 +1499,7 @@ gates.
 
 ### 11.10.6 The teardown
 
-`__C3ValidateTexturing` explicitly zeroes `dwCombineEquation` for a unit with no bound texture, and
+`__C3ValidateTexturing` explicitly zeroes the combine equation for a unit with no bound texture, and
 re-sending **both** stage records zeroed is what actually tears a unit down. Without it the unit keeps
 sampling on a draw that carries no coordinate at all: an untextured triangle came out in texture
 colours, varying per pixel — invisible under `GL_MODULATE` against a white texel, immediate under
@@ -1508,8 +1514,7 @@ stopped the triangle painting at all **[HW]**. Hence the three entry lengths of
 
 `GL_COMBINE` (`ARB_texture_env_combine`, `ARB_texture_env_dot3`) is the same three stage words,
 built field by field from the unit's combiner state instead of from a table **[VENDOR]**
-(`__C3ValidateTexturing@001037d6`, the `envMode == 0x8570` arm; the state is
-`WCGLTextureUnitState` `combineRgb` +0xc0 … `flAlphaScale` +0xfc).
+(`__C3ValidateTexturing`, the `GL_COMBINE` (`0x8570`) arm).
 
 **The combine word** carries one 9-bit control per argument, `0x80000000 | arg0 | arg1 << 9 |
 arg2 << 18`:
@@ -1593,8 +1598,8 @@ at (0, 0), read per draw (`wildcat_vbuf_texenv_coord_ok()`); any other folded co
 ### 11.11.1 The unit index is the Cougar index
 
 In multitexture mode the texture unit index **is** the Cougar index **[VENDOR]**:
-`C3TexSetMasks@00025f23` takes `allocMask = loadType & 0xff = 1 << unit` on its multitexture arm, and
-`__CGLoadTextureFrames@0010218e` routes unit 0's sampler registers with `0x5c000001` and unit 1's with
+`C3TexSetMasks` takes `allocMask = loadType & 0xff = 1 << unit` on its multitexture arm, and
+`__CGLoadTextureFrames` routes unit 0's sampler registers with `0x5c000001` and unit 1's with
 `0x5c000002`.
 
 The consequence is the one worth designing around: **a single-texture pass already uses both Cougars**
@@ -1641,8 +1646,8 @@ kernel's `C3FillTextureFrame` independently picks `0x54080000` on its `loadType 
 | clip output functions (`0x1c40f002`, a front/back pair) | `0x91` (`0x93` flat) | **`0x96`** (`0x97` flat) |
 
 Two units add exactly **one bit** to the vertex mode, because the target term is idempotent for two 2D
-units. The matrix and texgen blocks become unconditional because `local_30 = 0x80000000` the moment
-unit 1 is enabled makes both units' changed-mask gates fall through **[VENDOR]**; with one unit and no
+units. The matrix and texgen blocks become unconditional because the wrap mask gains `0x80000000` the moment
+unit 1 is enabled, which makes both units' changed-mask gates fall through **[VENDOR]**; with one unit and no
 texgen, `0xa0` means "no texgen, identity matrix" and the hardware consults neither register block
 under it, proved by a hardware bisect **[HW]**. `0xa6` is a different microcode selector that no
 bisect covers, so the two-unit stream follows the vendor and sends all four blocks.
@@ -1651,7 +1656,7 @@ bisect covers, so the two-unit stream follows the vendor and sends all four bloc
 
 Routine `0x22` is necessary and **does not cull by itself**. The other half is the per-face cull
 register `{0x1c413002, front, back}`, where `0xc6` discards the face **[VENDOR]**
-(`__TC3ValidateSystem@0013738c`). Measured every way: routine alone → both windings draw; register
+(`__TC3ValidateSystem`). Measured every way: routine alone → both windings draw; register
 alone → both draw; **together → culls**; `0xc6` in both slots → nothing drawn **[HW]**. With **one**
 unit the register is inert, because routine `0x1b` carries the test in microcode — which is why the
 texture block emits the pass-through pair unconditionally and a two-unit culling stream *replaces* it
@@ -1659,7 +1664,7 @@ afterwards, keeping every single-unit stream byte-identical.
 
 The slot polarity had to be measured as well: the literal reading of the vendor's field names culls
 the wrong face, because the client's front-face flag is the device-space inverse of the vendor's
-`glimFrontFace`.
+front-face state.
 
 ### 11.11.5 What the reference driver accepts
 
@@ -1734,10 +1739,10 @@ drew 129 frames in two minutes. With both forms it diverted none and drew 592 fr
 included), with 67,846 draws on the geometry engine **[HW]**.
 
 **Each unit carries its own mip chain** (ABI 1.94) **[VENDOR]**: on the multitexture arm
-`C3FillTextureFrame@00026220` builds one frame per unit (`loadMask = 1 << unit`), each with that
+`C3FillTextureFrame` builds one frame per unit (`loadMask = 1 << unit`), each with that
 texture's address header (`0x62000000 | 8 << lod` per required level) and one address per level,
-and `__CGLoadTextureFrames@0010218e` then reloads each Cougar's register 0 with its own texture's
-`dwTargetModeWord` — which carries that texture's top level and filters. The reference driver's
+and `__CGLoadTextureFrames` then reloads each Cougar's register 0 with its own texture's
+the target-mode word — which carries that texture's top level and filters. The reference driver's
 entry does the same: unit 1's sampler group follows unit 0's last address and carries its own
 target-mode word (top level, min and mag filter), LOD clamp, header and addresses, so the entry
 is `39 + levels0 + levels1` words (41 when both are single-level).
@@ -1814,7 +1819,7 @@ only three independent values remain.
 A second coordinate set requires the vendor's per-attribute vertex stream
 (`CMD_PRIM_TRIANGLES_ATTR`): **one command per attribute per vertex**, in the vendor's own order —
 unit 0's coordinate, unit 1's coordinate, colour, position **[VENDOR]**
-(`__TCDrawArraysGeneric@0016e992`). The command words come from tables read out of the vendor image:
+(`__TCDrawArraysGeneric`). The command words come from tables read out of the vendor image:
 
 | Command | Meaning |
 |---|---|
@@ -1976,11 +1981,10 @@ The environment is deliberately **RGBA `GL_MODULATE`** whatever the program says
 colour passes through the combiner; the discard becomes an alpha compare
 (`alpha_func = GREATER`, `alpha_ref = 0`). A bitmap beside a user alpha test
 (two predicates would need one register) or blending (the mask occupies alpha)
-diverts to softpipe before either native draw path. The former native fragment
-state refusal dropped these batches. On an RGB-only target alpha is not stored,
+diverts to softpipe before either native draw path. On an RGB-only target alpha is not stored,
 so a plain bitmap uses alpha purely as an internal coverage carrier and forces
 vertex alpha to 1. The full `glwcbitmap` pixel probe covers both diverts and a
-plain native bitmap; see `findings/final_push/07_bitmap_fragment_2026-10-22.md`.
+plain native bitmap.
 
 On an alpha-bearing target the modulated alpha is coverage × raster alpha, and the Cougar
 truncates the vertex alpha to 8 bits **[HW]**:
@@ -1994,8 +1998,7 @@ alpha from the batch's first vertex just before the fragment state (`st_draw_qua
 the same colour). Below 1/255 the vertex alpha carries the coverage alone, as on an RGB target, and
 the blender stores the rest: RGB `ONE`/`ZERO`, alpha `ZERO`/`ZERO`. So the bitmap is drawn in the
 raster RGB with alpha 0. GL rounds, so for alpha in [0.5/255, 1/255) it stores 1, the same one-step
-truncation as the plain path at 0.5. This holds for an RGBA8 FBO and an alpha-visual window alike
-(`findings/phase7_dri/bitmap_alpha_repro.c`).
+truncation as the plain path at 0.5. This holds for an RGBA8 FBO and an alpha-visual window alike.
 
 ### 11.14.2 glDrawPixels while texturing
 
@@ -2015,14 +2018,13 @@ sampler scale and bias. The pixel rectangle keeps its independent varying coordi
 draw-module packer and the hardware T&L packer emit the fixed coordinate; unsupported constant
 shapes still divert. The unused R wrap of the second 2D sampler is set to REPEAT, as required by
 the validated two-unit frame. `glwcdrawtex` checks the resulting pixels with a bound texture at
-1× and 2× zoom, and counts two native batches. The `drawtex2-20261101` gate and full Piglit
-accepted this route **[HW]** (`findings/final_push/07_drawpixels_texture_zoom_2026-11-01.md`).
+1× and 2× zoom, and counts two native batches **[HW]**.
 
 ### 11.14.3 CopyTexImage and CopyTexSubImage
 
 In the vendor these are a framebuffer-to-texture **engine** operation, using render commands in the
 `0x37xxxxxx` family plus an immediate copy-to-texture packet; at no point is a CPU colour shadow
-consulted **[VENDOR]** (`__TCCopyTexels@0016cc1a`, `ICDCopyTexels@0001ee41`).
+consulted **[VENDOR]** (`__TCCopyTexels`, `ICDCopyTexels`).
 
 `glCopyTexSubImage` copies directly into an already resident RGBA8 allocation when the source is
 the current native colour target, the framebuffer stores alpha, and the copy is unscaled and
@@ -2059,7 +2061,7 @@ Mesa hands over for an unzoomed, untransferred `glCopyPixels`. Details of the co
 [chapter 5](05-2d-engine.md) and [chapter 12](12-buffers-and-presentation.md); what belongs here is the zoom.
 
 `glPixelZoom` drives two named registers, `CG_ZOOMX` (`0x208a`) and `CG_ZOOMY` (`0x208b`), in signed
-**12.19** fixed point with 1.0 = `0x00080000` **[VENDOR]** (`__CGSetupZoomRegisters@000f870c`; the
+**12.19** fixed point with 1.0 = `0x00080000` **[VENDOR]** (`__CGSetupZoomRegisters`; the
 clamp to |z| ≤ 4095 is in `__C3ValidateRasterizationRegisters`). They are emitted as a three-word
 load, and the same producer also ORs bit `0x800` into the frame's geometry-control word:
 
@@ -2099,24 +2101,40 @@ pixel extent and colour were checked by `glwcdrawtex` **[HW]**.
 resident texture. The softpipe resource is brought current once, then `glGetTexImage` reads that
 resource. Textures created or updated on the CPU already have current software bytes and need no
 engine read-back. ABI 1.98 receives maps up to 16 MiB through chained DMA descriptors
-([§11.5.7](#1157-the-two-size-ceilings)); the `0x42` command still saves the entire map and has no
+([§11.5.7](#1157-the-size-ceiling)); the `0x42` command still saves the entire map and has no
 row-origin field. Mesa copies only the engine-written rectangle into the software resource.
 
 The command-stream opcode table also names dedicated `WriteTextureMemory` (`0x55`),
 `ReadTextureMemory` (`0x56`) and `GenerateTextureMipmap` (`0x57`) operations. Neither vendor GL
 driver emits `0x55` or `0x56`: uploads and readbacks use the `0x36`/`0x42` blocks above. RHEL3
-**does** emit `0x57` (`__CGGenerateMipmapImages@0012d452`), one four-word command per destination
-level after a `C3FillTextureFrame@00026220` request binds the whole mip chain on both Cougars.
-XVR-1200 takes the producer's `0x6d` stage-state branch (`HWConfig.dwFscPllType = 3`).
+**does** emit `0x57` (`__CGGenerateMipmapImages`), one four-word command per destination
+level after a `C3FillTextureFrame` request binds the whole mip chain on both Cougars.
+XVR-1200 takes the producer's `0x6d` stage-state branch (its FSC PLL type is 3).
 
-ABI 1.99's `DRM_IOCTL_WILDCAT_MIPMAP` now sends that sequence for owned, power-of-two 2D RGBA8
-maps. On the Blade the generated 2×2 texels are exact box averages of the 4×4 source, and GL's
+`DRM_IOCTL_WILDCAT_MIPMAP` (ABI 1.99) sends that sequence for owned, power-of-two 2D RGBA8
+maps. On the reference host the generated 2×2 texels are exact box averages of the 4×4 source, and GL's
 8², 256² and 1024² chains read back exactly through 1×1 **[HW]**. Mesa's
 `GL_SGIS_generate_mipmap` path writes every generated level back into softpipe's resource before
 returning, so `glGetTexImage`, CPU diverts and later subimage updates stay coherent. A later native
-draw still reuploads the levels from that resource; this is a correctness route, not yet a speed
-optimization. Other formats and texture shapes use Mesa's software fallback. The accepted run is
-`mipgen3-20261021` (`findings/phase7_dri/engine_texture_ops_2026-10-21.md` §9).
+draw still reuploads the levels from that resource; this is a correctness route, not a speed
+optimization. Other formats and texture shapes use Mesa's software fallback.
+
+**Small CPU-owned maps (2026-11-14).** For eligible power-of-two RGBA8 2D maps,
+Mesa now filters chains with at most **65536 base texels** (256×256) directly in
+the software resource, after settling ownership and invalidating the native
+cache. Each level uses the same integer byte-average rule as Mesa's unorm8
+fallback, including one-dimensional tails; the complete chain is current on
+return. Normal texture mapping preserves dirty/ownership handling. Larger maps
+and the active native colour target retain the GPU generation/readback route.
+`WILDCAT_MIPMAP_CPU_MAX_PIXELS=0` forces that GPU control; the default is 65536,
+with the option clamped to 0…2048². Exit telemetry reports CPU/GPU generation
+counts separately.
+
+AVP's animated textures repeatedly generated small chains. Avoiding the GPU
+upload, drain and readbacks improved the matched Marine opening benchmark from
+27.816 to 39.127 fps and Predator from 28.766 to 41.698 fps, with byte-identical
+final frames **[HW]**. The graphics gate explicitly tests both generation paths
+and their counters. See [AVP implementation and evidence](../findings/avp-20261114/xyzw/IMPLEMENTATION.md).
 
 ### 11.14.6 The engine copy into a texture, and its width limit
 
@@ -2124,9 +2142,9 @@ A colour target is split across the two Cougars, while a sampled texture must be
 so no target can be sampled in place. A compositor that samples a client's frame needs a copy.
 `DRM_IOCTL_WILDCAT_TEXCOPY` and `DRM_IOCTL_WILDCAT_SNAPSHOT` (`COPY`) both run the vendor's own
 framebuffer-to-texture sequence on the engine (`drm-wildcat/wildcat_texcopy_probe.h`,
-`wc3d_build_texcopy_probe()`), transcribed from `__TCCopyTexels@0016cc1a`,
-`__CGSetupPipeLine@000f7fa8`, `__CGAddLoadingTextureFrame@00101b8a`, `C3FillTextureFrame@00026220`
-and `ICDCopyTexels@0001ee41` **[VENDOR]**. It is a texture-load frame that programs both replicas,
+`wc3d_build_texcopy_probe()`), transcribed from `__TCCopyTexels`,
+`__CGSetupPipeLine`, `__CGAddLoadingTextureFrame`, `C3FillTextureFrame`
+and `ICDCopyTexels` **[VENDOR]**. It is a texture-load frame that programs both replicas,
 then one `0x37` copy command for the whole rectangle.
 
 **The vendor copy has no width limit.** `ICDCopyTexels` issues one `0x37` copy per head, clipped only
@@ -2183,10 +2201,10 @@ fill, so the drain sleeps until the next vertical retrace — 9.3 ms of an 18.6 
 Dear ImGui under the reference compositor, and every windowed GL client capped at 30-48 fps **[HW]**.
 So the copy is appended to the ring like a `CLEAR` or a `DRAW`
 (`wc_tex_copy_ring_locked()`), and so it queues behind a held fill without waiting for it. The vendor
-orders the copy the same way: `ICDCopyTexels@0001ee41` submits the client's request buffer with
+orders the copy the same way: `ICDCopyTexels` submits the client's request buffer with
 `TCProcessRequestBuffer` and then the copy, with no render finish between them, and the only
 ordering in the packet itself is the open's `0x53000000` wait barrier from
-`__TCCopyTexels@0016cc1a` **[VENDOR]**.
+`__TCCopyTexels` **[VENDOR]**.
 
 The deferral of the routed Cougar IRQ goes with the copy. While a queued copy may be executing,
 nothing may read the Cougar:
@@ -2244,7 +2262,7 @@ Texturing contributes exactly one bit to the Cougar geometry-mode register:
 ```
 
 and the vendor explicitly **clears** it (`& 0xfffdffff`) when no unit is active **[VENDOR]**
-(`__C3ValidateTexturing@001037d6`), so texturing needs the same explicit teardown as depth and blend.
+(`__C3ValidateTexturing`), so texturing needs the same explicit teardown as depth and blend.
 
 The geometry mode is **one hardware register** that both the texture block and the fragment block
 write, so both must compose the same value or the second write undoes the first. `wc3c_geometry_mode()`
@@ -2300,9 +2318,10 @@ multisampling is enabled.
 *complex* routine fog correctly. A fogged draw with one 3D or cube texture, or with two units, needs
 `0x88` there **[HW]**; the simple routine (`0x10`) computes the fog coordinate itself and
 ignores it, which is why a 2D fogged path works without it and a complex one fogs at a **constant**
-without it (measured: every distance read 0.76 x base). The reference driver writes register 50 on
-every frame — fog or not — so a previous process's `0x88` cannot leak into an unfogged complex-routine
-draw:
+without it (measured: every distance read 0.76 x base). On a culling routine, a fogged stream without
+it hangs the engine, textured or not ([§9.13.2](09-geometry-engine.md#9132-the-rule)). The reference
+driver writes register 50 on every frame — fog or not — so a previous process's `0x88` cannot leak
+into an unfogged complex-routine draw:
 
 ```c
 /* mesa/.../wildcat_vbuf.c */
@@ -2511,7 +2530,7 @@ aperture only twice-and-diffed, never between a clear and the fence that says re
    256 MiB at the cost of per-Cougar placement. Deliberately not implemented
    ([§11.2](#112-texture-memory-capacity-banks-blocks-and-addresses)). The vendor keeps one free
    list per Cougar and, on the multitexture arm, allocates a texture on its unit's Cougar alone
-   (`C3TexSetMasks@00025f23`); a single-unit draw samples on both Cougars, so only a texture used
+   (`C3TexSetMasks`); a single-unit draw samples on both Cougars, so only a texture used
    exclusively as one unit of a two-unit draw could live on one. No measured client comes near the
    mirrored pool.
 

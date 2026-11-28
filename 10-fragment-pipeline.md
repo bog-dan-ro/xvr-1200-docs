@@ -50,7 +50,7 @@ to have anything to work with. Any driver that emits one of these words must
 recompose the whole value, because whichever producer writes last wins
 **[VENDOR]** (`drm-wildcat/wildcat_3d_client.h`,
 `wc3c_geometry_mode_stencil()` and `wc3c_vertex_mode_units()`; the vendor
-composes the vertex mode in one place, `__TC3ValidateFunctions@00139acc` in the
+composes the vertex mode in one place, `__TC3ValidateFunctions` in the
 RHEL3 client GL library).
 
 ## 10.2 The register-load transport
@@ -116,7 +116,7 @@ travel inside the vendor's PassThrough envelope:
 0x5b000001   PassToken 1      (WC_CG_ENVELOPE_CLOSE_TOKEN)
 ```
 
-**[VENDOR]** — `__C3ValidateSystem@00102964` in the RHEL3 client GL library
+**[VENDOR]** — `__C3ValidateSystem` in the RHEL3 client GL library
 opens and closes every Cougar register frame this way.
 
 ### 10.2.3 The shape of a state frame
@@ -288,7 +288,7 @@ out of every draw with `& 0xff0fffff` **[VENDOR]**.
 
 One 32-bit word at `0x2080`, loaded by `0x61000001`. The base is `0x80201000`
 **[VENDOR]** (the Solaris default-state initialiser
-`ogl_ifb_init_default_state@0016b0ac`) and the driver-driven bits are:
+`ogl_ifb_init_default_state`) and the driver-driven bits are:
 
 | Bit | Mask | Meaning |
 |---|---|---|
@@ -372,7 +372,7 @@ static inline int wc3c_fragment_needs_alpha(const struct wc3c_fragment_state *st
 `GL_NEVER` and a read-only `GL_ALWAYS` need no depth output; `GL_NEVER` and
 `GL_ALWAYS` alpha tests need no alpha output; a logic operation cancels
 blending's alpha requirement exactly as the vendor's own enable-flag gate does
-(`bBlendEnabled && !bColorLogicOpEnabled`) **[VENDOR]**. The
+(`blend_enabled && !color_logic_op_enabled`) **[VENDOR]**. The
 alpha-to-coverage term is a correction, not a transcription: the RHEL3 client
 carries the operation in `CG_MSCTRL` bit 26 but omits it from that flag, so its
 vertex mode can stay RGB while the hardware operation consumes source alpha
@@ -401,15 +401,15 @@ test is disabled — but it is exactly what the vendor's fragment validator does
 and gating the depth unit is the geometry-mode bit's job:
 
 ```c
-/* __CGValidateFragmentRegisters@00100c52, depth block, as transcribed in
+/* __CGValidateFragmentRegisters, depth block, as transcribed in
  * drm-wildcat/wildcat_3d_client.h */
-if (bDepthTestEnabled == 0)
-        dwTcGeometryMode &= 0xfdffffff;      /* clear the depth bit */
+if (depth_test_enabled == 0)
+        tc_geometry_mode &= 0xfdffffff;      /* clear the depth bit */
 else {
-        word |= (dwDepthFunc & 7) << 0x10;
-        dwTcGeometryMode |= 0x2000000;
+        word |= (depth_func & 7) << 0x10;
+        tc_geometry_mode |= 0x2000000;
 }
-if (bDepthWriteMask != 0)
+if (depth_write_mask != 0)
         word |= 0x80000000;                  /* <- mask alone */
 ```
 
@@ -438,8 +438,8 @@ wc3c_put(s, WC_CG_ENVELOPE_CLOSE_TOKEN);
 ### 10.5.2 The depth range
 
 The hardware depth range is 24 significant bits held in the top of a 32-bit
-word: the maximum is `0xffffff00` **[VENDOR]** (`WCRendInitializeContext@0004f042`
-sets `dwDepthMaxValue` to it, independent of the requested visual depth size).
+word: the maximum is `0xffffff00` **[VENDOR]** (`WCRendInitializeContext`
+sets its depth maximum to it, independent of the requested visual depth size).
 Three things must agree on that number or depth silently breaks:
 
 1. the viewport's Z scale and centre, which the geometry engine uses to map
@@ -468,14 +468,14 @@ Mesa first rounds the scaled native clear depth to float32, matching the
 geometry viewport's precision, and inverts this integer conversion before
 submitting the typed clear. At 0.75 this yields native `0xbfffff00` rather than
 the exact-double `0xbfffff40`, so a fragment at window z=0.75 passes `EQUAL`
-after a clear **[HW]** (`findings/final_push/08_depth_equal_clear_2026-11-01.md`).
+after a clear **[HW]**.
 
 ### 10.5.3 Depth readback
 
 Reading the depth planes is a real engine operation, not a shadow read. The
 vendor composes one render command per buffer as `0x4B......02` with `B` the
 buffer selector; the four-byte-per-pixel depth form is `0x43001002`
-**[VENDOR]** (`__TCReadPixels@0013cf4c`), and it is proven on silicon here
+**[VENDOR]** (`__TCReadPixels`), and it is proven on silicon here
 **[HW]**. The reference driver exposes it as `DRM_WILDCAT_READBACK_DEPTH`,
 returning one native-endian 32-bit word per sample holding the raw hardware
 depth. The command frame is built by
@@ -500,14 +500,14 @@ The pixels are converted by Tomcat microcode, and the request word selects which
 
 | word | value | source **[VENDOR]** |
 |---|---|---|
-| pixel request | `0xbf800000` | `__TC2ConversionFunctionTable[0]`; UINT at depth scale 1 and bias 0 ORs nothing in (`__TCDrawPixels@001606e4`) |
+| pixel request | `0xbf800000` | `__TC2ConversionFunctionTable[0]`; UINT at depth scale 1 and bias 0 ORs nothing in (`__TCDrawPixels`) |
 | overlay | group-B segment **9** | `(request & 0xf800) >> 11` = 0 indexes `__TCImageConversionSegmentIDTable` (`__TCRequestOverlaySegment`) |
 | render command | `0x38001300` | top byte `0x38` = depth (`0x31` colour, `0x32` index, `0x3a` stencil) |
 | scale, bias | `0x3f800000`, `0` | float bits, loaded by `0x1c9f8003 <scale> <bias> <render>` |
 
 Segment 9 shares the group-B slot at Tomcat address `0xf00` with segment 12, the
 one the Solaris cold load makes resident. The kernel swaps it in the way
-`TCProcessRequestBuffer@00033f2f` does, and leaves it there: nothing this stack
+`TCProcessRequestBuffer` does, and leaves it there: nothing this stack
 sends executes segment 12 ([§7.7.1](07-tomcat-microcode.md)), so the next depth write finds
 segment 9 resident and swaps nothing. That halves a 16×16 write, 122 µs to 60 µs **[HW]**;
 `zs_write_restore=1` puts segment 12 back after every write. The swap drains every DMA, polls the ladder
@@ -515,7 +515,7 @@ segment 9 resident and swaps nothing. That halves a 16×16 write, 122 µs to 60 
 only then sends `0x13c00001 0 (addr << 12 | units | 0xa0000000)` and the code.
 **No init commands and no JFB tail follow**, unlike the cold load **[VENDOR]**.
 
-The frame is `__TCDrawPixelsDepth@0016282e`'s, with depth `ALWAYS` plus writes in
+The frame is `__TCDrawPixelsDepth`'s, with depth `ALWAYS` plus writes in
 `CG_ADTSTCTRL` and `CG_IMGWRTMASK = 0` in front of it, since a depth fragment
 carries the raster colour:
 - the raster position goes through the viewport origin, `0x61080007 <GCR>
@@ -526,7 +526,7 @@ carries the raster colour:
   anchor twice, one row's extent as floats, `1 << 16 | width`, layer 0, the row
   count as a float) and packet B (`request | dwords per row`, `(rows − 1) << 16`,
   then the payload, **bottom row first**). One packet per row holds up to 124
-  units (`__TCCalculateTileSize@00164758`).
+  units (`__TCCalculateTileSize`).
 - the close puts `GCR` and the viewport origin back.
 
 Proven on silicon **[HW]** by `wc_zswrite_probe_run()`. A 16×16 ramp in which
@@ -537,14 +537,14 @@ worked after the swap back. The kernel exposes it as `DRM_IOCTL_WILDCAT_ZS_WRITE
 in exactly the readback's encoding.
 
 ABI 1.101 adds a stencil-only flag to the same ioctl. RHEL3
-`__TCDrawPixels@001606e4` selects `0x3a001300` for direct UINT stencil input;
-`__TCDrawPixelsStencil@00162c3c` loads index shift and offset (both zero in
+`__TCDrawPixels` selects `0x3a001300` for direct UINT stencil input;
+`__TCDrawPixelsStencil` loads index shift and offset (both zero in
 the direct path) and this render command through `0x1c9f8003`. The kernel
 uses conversion overlay segment 9, `CG_GCR=0x81201000`, an ALWAYS stencil
 test with a full write mask, colour mask zero, and depth writes off. One
 native-endian word supplies one low-byte stencil value. The direct 8×4
 write/readback probe found zero stencil or depth mismatches, including an
-outside guard **[HW]** (`findings/final_push/07_stencil_pixels_2026-10-22.md`).
+outside guard **[HW]**.
 
 **The colour arm of the same path wedges this board [HW].** `__TCDrawPixelsColor`'s
 GL_RGBA/UNSIGNED_BYTE frame (render `0x3100f380`, conversion 2.0 / −1.0, the
@@ -632,9 +632,9 @@ reference 0, value mask `0xff`, all three operations KEEP, function 7
 | 7:0 | stencil clear / fill value |
 
 **[VENDOR]** — proved by the producer/consumer pair across two binaries: the
-RHEL3 kernel's `CGClear@00011d6a` / `CGClearPbuffer@00012291` put
-`(byte)dwClearStencil | (dwStencilWriteMask << 8)` in this slot, and
-`ICDClear@00010dd4` builds that mask as `(byte)mask << 8` and leaves it **zero**
+RHEL3 kernel's `CGClear` / `CGClearPbuffer` put
+`(byte)clear_stencil | (stencil_write_mask << 8)` in this slot, and
+`ICDClear` builds that mask as `(byte)mask << 8` and leaves it **zero**
 for a colour-or-depth clear.
 
 Two consequences follow directly:
@@ -662,7 +662,7 @@ static inline uint32_t wc3c_stencil_clear_word(uint32_t value, uint32_t write_ma
 
 Geometry-mode bit 24 is the stencil-test enable and it is the **only** thing
 that gates the unit: the vendor's disabled arm does nothing but clear the bit
-(`dwTcGeometryMode &= 0xfeffffff`), leaving `CG_STENCTRL` and `CG_STEN`
+(`tc_geometry_mode &= 0xfeffffff`), leaving `CG_STENCTRL` and `CG_STEN`
 untouched **[VENDOR]**. So the two stencil registers are emitted only while the
 test is on, and no "turn it off" frame is needed — unlike the logic op and the
 polygon stipple, which have no enable bit at all (§10.21).
@@ -702,12 +702,10 @@ Without a readback, hardware stencil can only be half-correct: a software draw
 that consumes stencil after native stencil writes reads a stale shadow with no
 way to refresh it. Depth and stencil authority are tracked **separately** even
 where the API packs them into one surface, so a stencil-only clear does not
-require native depth ownership. The formerly refused stencil plus depth
-`EQUAL` case is now native for the measured 0.75 clear: Mesa rounds the clear
+require native depth ownership. Stencil plus depth
+`EQUAL` is native for the measured 0.75 clear: Mesa rounds the clear
 to the geometry path's float32 precision and `glwcstencil` checks its colour
-pixel. The older `soft_stencil_depth_equal` statistic remains in the driver
-but is zero on the accepted path **[HW]**
-(`findings/final_push/08_depth_equal_clear_2026-11-01.md`).
+pixel **[HW]**.
 
 ⚠ **Vendor defect, flagged and not copied**: `__TCReadPixels` sets its row
 stride to `width` bytes before the format fixups, and the 1- and 2-byte
@@ -739,9 +737,8 @@ one that fires by construction rather than by assumption.
 | 3:0 | RGB source factor selector |
 
 **[VENDOR]** — the packing order is the RHEL3 destination-alpha producer's,
-`__CGValidateFragmentRegisters@00100c52`, whose register order the emitter also
-follows (`0x63000400` at `00101569`, `0x63000800` at `001016be` and `0x63008000`
-at `00101831`). The reference emitter assembles the word as:
+`__CGValidateFragmentRegisters`, whose register order the emitter also
+follows (`0x63000400`, `0x63000800` and `0x63008000`). The reference emitter assembles the word as:
 
 ```c
 /* drm-wildcat/wildcat_3d_client.h, wc3c_emit_fragment_state() */
@@ -768,7 +765,7 @@ reference emitter skips factor translation entirely for those two.
 ### 10.8.2 The 15 factor selectors
 
 Read out of the vendor's blend-factor table, indexed by GL enum
-(`__CGBlendFactorTable@0022deec` in the RHEL3 client GL library) **[VENDOR]**:
+(`__CGBlendFactorTable` in the RHEL3 client GL library) **[VENDOR]**:
 
 | Code | Factor | Code | Factor |
 |---|---|---|---|
@@ -787,7 +784,7 @@ ONE, which is the vendor's own special case and also GL's definition.
 **A colour factor on its own side is ONE.** `SRC_COLOR` and `ONE_MINUS_SRC_COLOR` (codes 2 and 3) in
 the *source* field, and `DST_COLOR` and `ONE_MINUS_DST_COLOR` (4 and 5) in the *destination*
 field — the `GL_NV_blend_square` factors — blend the colour channels as ONE **[HW]**. All four were
-measured alone on a window (`findings/phase7_dri/blend_square_repro.c`), and two beside a second
+measured alone on a window, and two beside a second
 factor in an RGBA8 FBO (Piglit `fbo-blending-formats`). On the **alpha** channel all four are exact:
 each was measured alone with `glBlendFuncSeparateEXT(GL_ONE, GL_ZERO, f, g)` on an alpha visual
 **[HW]**. The vendor is a GL 1.3 driver whose extension string has no `GL_NV_blend_square`, so it
@@ -809,8 +806,7 @@ blend colour would be harmless but is not something the producer emits, and a
 missing one would blend against whatever the register held last.
 
 A packed colour word for blending, for fog and for the texture environment is
-built by one routine **[VENDOR]** (`__CGValidateFragmentRegisters`,
-`001015e0`..`001016be`): each channel clamped to `[0,1]`, rounded as
+built by one routine **[VENDOR]** (`__CGValidateFragmentRegisters`): each channel clamped to `[0,1]`, rounded as
 `round(c * 255 + 0.5)`, **red in the low byte** and alpha in the top byte.
 
 ```c
@@ -842,7 +838,7 @@ draw rather than approximating it.
 ### 10.8.5 Blending and the logic operation are mutually exclusive
 
 The vendor's blend arm is
-`if (!bBlendEnabled || bColorLogicOpEnabled) dwTcGeometryMode &= 0xf3ffffff;`
+`if (!blend_enabled || color_logic_op_enabled) tc_geometry_mode &= 0xf3ffffff;`
 and it emits **no blend word at all** while a logic operation is enabled
 **[VENDOR]**. That is also OpenGL's precedence rule. The reference stack
 refuses the combination in all three places it could arise — the state
@@ -876,14 +872,14 @@ static bool wc_rgba_byte_mask_valid(u32 mask)
 
 `CG_PLSCTRL` carries the framebuffer/target mode word: which image the fragment
 stage writes, and bit 31, the vendor's per-drawable **no alpha buffer**
-selector. `WCRendInitializeContext@0004ef2e` sets bit 31 for a configuration
+selector. `WCRendInitializeContext` sets bit 31 for a configuration
 whose `alphaSize` is 0 and clears it for one with an 8-bit alpha buffer, and the
 fragment-system validator preserves the bit across every later draw-buffer
 change (`& 0xffffe083`) **[VENDOR]**.
 
 An alpha buffer costs no memory on this hardware: the framebuffer is 32 bits per
 pixel and the top byte of a depth-24 visual's pixel is otherwise unused. The
-vendor DDX really did advertise such visuals (`WCDescribeVisualConfig@00013cfb`
+vendor DDX really did advertise such visuals (`WCDescribeVisualConfig`
 sets `alphaSize` 8 with `alphaMask 0xff000000`).
 
 In the reference driver the client may submit **only** 0 or bit 31 in this word;
@@ -967,7 +963,7 @@ byte read, and the store — so the emitted word is exactly
 The 4-bit selector *is* the X11 GX ROP code, and that is not a coincidence to be
 re-derived: OpenGL numbers `GL_CLEAR`…`GL_SET` as `0x1500`…`0x150f` precisely so
 that `enum & 0xf` is `GXclear`(0)…`GXset`(0xf), and the vendor computes the
-selector as `dwLogicOp & 0xf` **[VENDOR]**. All 16 operations map with no table.
+selector as `logic_op & 0xf` **[VENDOR]**. All 16 operations map with no table.
 
 | Code | Operation | Result | Code | Operation | Result |
 |---|---|---|---|---|---|
@@ -1092,20 +1088,20 @@ One word with several independent fields:
 
 **[VENDOR]**. The field split is proved by two independently observed words for
 the same register: the client GL library writes `0x400ffc00` for GL's 32×32
-stipple (`__C3ValidateRasterizationRegisters@001032c4`) and the DDX writes
+stipple (`__C3ValidateRasterizationRegisters`) and the DDX writes
 `0x40039c00` for X's 8×8 monochrome pattern fill
-(`wcSetPolygonStippling@00017fc3`) — masks of 31/31 against 7/7, with everything
+(`wcSetPolygonStippling`) — masks of 31/31 against 7/7, with everything
 else identical. Both are build-time assertions in the reference register header.
 
-**[VENDOR]** RHEL3 `__C3ValidateRasterizationRegisters@001032c4` ORs
-`0x90000000` into this word when `bPolygonSmoothEnabled` is set, and Solaris
-`ogl_ifb_eval_polygon_smooth@00135124` selects the same field. **[HW]** ABI
-1.103 now composes the smoothing, stipple and offset fields in one framed load.
-On the Blade, `glwcpolysmooth` measured zero partial edge pixels with ordinary
+**[VENDOR]** RHEL3 `__C3ValidateRasterizationRegisters` ORs
+`0x90000000` into this word when polygon smoothing is enabled, and Solaris
+`ogl_ifb_eval_polygon_smooth` selects the same field. **[HW]** ABI
+1.103 composes the smoothing, stipple and offset fields in one framed load.
+On the reference host, `glwcpolysmooth` measured zero partial edge pixels with ordinary
 triangles and three with smoothing; both draws were native. The off transition
 clears the paired smoothing bits because this register persists across draws.
 
-The phase fields are the DDX's: `WCSubsequentMono8x8PatternFillRect@0001612a`
+The phase fields are the DDX's: `WCSubsequentMono8x8PatternFillRect`
 ORs `paty << 5 | patx` from XAA's negated pattern origin. GL leaves both zero
 and so does the reference driver.
 
@@ -1114,9 +1110,9 @@ and so does the reference driver.
 The mask travels in the fixed-length bulk opcode `0x67` LoadPolygonStipple
 (header plus 32 words) into `CG_PLGNSTPINDX`/`CG_PLGNSTPDATA`, copied
 **verbatim** by both vendor drivers — no reordering, no repacking **[VENDOR]**
-(RHEL3 `__CGValidateRasterizationRegisters@000fe83c` and
-`__C3ValidateRasterizationRegisters@001035d3`; Solaris
-`ogl_ifb_eval_polygon_stipple@001352f0`).
+(RHEL3 `__CGValidateRasterizationRegisters` and
+`__C3ValidateRasterizationRegisters`; Solaris
+`ogl_ifb_eval_polygon_stipple`).
 
 The wire word is a *value*, not a byte string:
 
@@ -1125,10 +1121,10 @@ The wire word is a *value*, not a byte string:
 
 Two opposite-endian vendor drivers reach that same word by different routes,
 which is what proves it: the RHEL3 client bit-reverses each byte on unpack
-(`__glUnpackImage@0009055c` through `__glMsbToLsbTable@00227ce0`, unless
+(`__glUnpackImage` through `__glMsbToLsbTable`, unless
 `UNPACK_LSB_FIRST`) and reads the result little-endian, while the Solaris device
 library keeps the bitmap MSB-first and reverses the whole 32-bit word
-(`ogl_ifb_reverse_bits@0016e868`) **[VENDOR]**.
+(`ogl_ifb_reverse_bits`) **[VENDOR]**.
 
 An all-ones mask is **not a stipple**: both vendor validators compare all 32
 words against `0xffffffff` and take the disabled arm when they match, which is
@@ -1188,7 +1184,7 @@ explicitly.
 0x1c41c002, 0, mode        the geometry engine's own copy of the same word
 ```
 
-The third record is emitted by `__TC3ValidateRasterization@00138ccf` whenever
+The third record is emitted by `__TC3ValidateRasterization` whenever
 the derived "stipple is live" flag changes, and it travels as an ordinary
 geometry raster-state entry, not inside the Cougar envelope **[VENDOR]**.
 
@@ -1207,7 +1203,7 @@ polygon-offset state for exactly that reason).
 
 The state is **armed** only when fill-offset is enabled *and* the factor and
 units are not both zero **[VENDOR]**
-(`__C3ValidateRasterizationRegisters@001032c4`):
+(`__C3ValidateRasterizationRegisters`):
 
 ```c
 /* drm-wildcat/wildcat_3d_client.h */
@@ -1250,7 +1246,7 @@ three-frame probe (baseline / offset / disarm) the right shape
 `GL_POLYGON_OFFSET_LINE` and `_POINT` arm their own words in the same producer **[VENDOR]**: the line
 raster word `{0x61000030, mode, pattern}` and the point word `{0x61000008, mode}` take bit `0x800000`,
 under the same non-zero rule. Any armed word sends the values `{0x61006000, factor, units}` and sets
-`dwEnableFlags 0x40` (and `0x80` unless the factor is 1.0). Beside a non-FILL face that flag selects
+`enable_flags 0x40` (and `0x80` unless the factor is 1.0). Beside a non-FILL face that flag selects
 the cull-octet routines (`0x1a`/`0x1b`, vertex-state mask bit `0x40`), and `0x80` selects the
 `0xb9`/`0x9b` outputs ([§9.8](09-geometry-engine.md#98-polygon-mode-as-engine-state)).
 
@@ -1326,8 +1322,8 @@ the feathered ends), and multisampling (unmeasured).
 
 ### 10.14.3 An antialiased line has no width
 
-`__C3ValidateRasterizationRegisters@00102f30` ORs the width into the line raster
-mode **only** on the `bLineSmoothEnabled == 0` arm — the vendor takes no width
+`__C3ValidateRasterizationRegisters` ORs the width into the line raster
+mode **only** on the `line_smooth_enabled == 0` arm — the vendor takes no width
 for a smooth line **[VENDOR]**. Measured, widths 1, 2 and 3 give an identical
 one-pixel coverage profile while the aliased control honours width 3 **[HW]**.
 
@@ -1339,7 +1335,7 @@ one-pixel coverage profile while the aliased control honours width 3 **[HW]**.
 | `0x00008991` | 0.19 / 0.62 / 0.19 |
 
 Both total 1.0 **[HW]**. Zero is the unconfigured vendor default
-(`WCPreInit@00018f23` initialises the DDX's AA-line quality to zero; `0x8991` is
+(`WCPreInit` initialises the DDX's AA-line quality to zero; `0x8991` is
 selected only by an explicit configuration option), and it is what the reference
 driver sends, because concentrating the coverage on the centre row is what
 coverage- and stipple-based conformance tests ask for. The kernel accepts either
@@ -1363,13 +1359,13 @@ value on a smooth line and only zero on an ordinary one; module parameter
 **[VENDOR]**. Bit 31 is set by the RHEL3 clear producer `ICDClear` when the
 request has no stencil bit, and by the context initialiser
 `WCRendInitializeContext` for a four-sample visual whose
-`bHaveStencilBuffer` is 0 — hence its reading as "no stencil buffer".
+the have stencil buffer flag is 0 — hence its reading as "no stencil buffer".
 
 The disabled 4× base word is `0x800021ed` and its live word
 `0x800021ef`. The corresponding 8× words are `0x000011dd`/`0x000011df`,
 and the 16× words are `0x000001cd`/`0x000001cf`; each live word adds bit 1.
 The rest of these words is transcribed from the RHEL3 context initialiser
-`WCRendInitializeContext@0004ef2e`, not decoded (§10.23). The kernel checks
+`WCRendInitializeContext`, not decoded (§10.23). The kernel checks
 the base for the selected count and permits only the bounded state bits:
 
 ```c
@@ -1439,26 +1435,22 @@ The reference driver exposes multisampling for bounded native-window drawables:
 four samples at 1024×768, and eight or sixteen at 640×480, all
 double-buffered XRGB without stencil. Four-sample RGBA8 with destination
 alpha is also measured at 640×480 (ABI 1.106). The 8× and 16× stores need 129 and
-258 MiB respectively at 1024×768, beyond the Blade's 128-MiB BAR0; the
+258 MiB respectively at 1024×768, beyond the reference board's 128-MiB BAR0; the
 enable ioctl checks the live mode and reserved ranges.
 The multisample store, its pitch, block count, jitter tables and routing are all
 kernel-derived; userspace supplies only `samples = 4`, `8`, `16`, or `0` through
 `DRM_IOCTL_WILDCAT_MSAA`, and ownership is exclusive to one file. Destination
 alpha is exposed only for the measured four-sample RGBA8 window. Its
 `CG_PLSCTRL` mode, RGBA write mask and `CGClearMS` clear have a hardware
-pixel witness (`findings/final_push/08_msaa_destination_alpha_2026-11-01.md`).
+pixel witness.
 Stencil remains refused. A 4× stencil experiment acquired the native store but
 wedged the engine on the first native draw in two focused runs, including a
-revision limited to the vendor's full colour+depth+stencil clear. The experiment
-was reverted to ABI 1.106; see
-`findings/final_push/08_msaa_stencil_wedge_2026-11-01.md`.
+revision limited to the vendor's full colour+depth+stencil clear.
 An FBO bind releases the window store. Reacquiring it in the same frame
 initializes new samples: the next native draw changed an untouched window
 pixel even though an immediate resolved readback had passed **[HW]**. A Mesa
 fallback that preserved that pixel lost fractional sample coverage, because
-softpipe refuses multisample resources. It was reverted. The failing focused
-probe and both runs are in
-`findings/final_push/08_msaa_fbo_transition_2026-11-02.md`. Native MSAA
+softpipe refuses multisample resources, so that is not done. Native MSAA
 beside an FBO needs a proved store suspend/resume lifetime that retains
 per-sample colour and depth.
 
@@ -1473,28 +1465,24 @@ wedged engine cannot be recovered from software on this board — see
 
 ### 10.15.6 Cold initialization and X resolve association
 
-Handoff 10 exposed a first-use ordering defect: the first native SYSTEM image
+There is a first-use ordering trap: the first native SYSTEM image
 (`0x6400f3ff`) writes zero at array operands `0x023` and `0x024`, the grouped
 `CG_MSBUFRDBASE` and `CG_MSBUFWRTBASE` registers. Enabling MSAA before this
-bootstrap allowed the first draw to overwrite the live store bases. A warm
-acquisition passed, but the cold quad comparison differed at 7417 row pixels,
+bootstrap lets the first draw overwrite the live store bases. A warm
+acquisition passes, but the cold quad comparison differs at 7417 row pixels,
 with strip maximum difference 213 **[HW]**.
 
-`wc_msaa_enable_locked()` now completes first-use geometry initialization
+`wc_msaa_enable_locked()` therefore completes first-use geometry initialization
 before snapshotting/initializing the store and its routing. The cold probe
 then has zero quad-row differences and strip maximum 1, and retains ownership
-through eight swaps. The gate runs it immediately after X's modeset as well
-as in its original later position. Evidence:
-`findings/final_push/10_cold_msaa_fix_2026-11-03.log`.
+through eight swaps.
 
 For ABI 1.107 X presentation, Mesa associates the shared single-sample resolve
 buffer with its producer. `wildcat_native_msaa_resolve()` checks the live
-native sample count, including 8 and 16; its former hard-coded four-sample
-check let X present stale shmem for the other counts. The focused 8x/16x swap
-probe now checks three displayed colors, retained ownership and exact MSCTRL
-on every frame (`10_msaa_swaps_fixed_2026-11-03.log`). Accepted with the
-full handoff-10 gate/Piglit pair, `h10x11final-20261103`; see
-`findings/final_push/10_acceptance_2026-11-03.md`.
+native sample count, including 8 and 16; a check for four samples alone
+lets X present stale shmem for the other counts. The focused 8x/16x swap
+probe checks three displayed colors, retained ownership and exact MSCTRL
+on every frame.
 
 ## 10.16 Clears
 
@@ -1503,8 +1491,8 @@ full handoff-10 gate/Piglit pair, `h10x11final-20261103`; see
 A full-target clear is a 24-word packet: three register groups and one
 rectangle fill, transcribed word for word from the vendor's clear producer
 **[VENDOR]** (`wc3d_build_fragment_clear_masked()` in
-`drm-wildcat/wildcat_3d_bootstrap.h`, from RHEL3 `ICDClear@00010dd4` →
-`CGClear@00011d6a` / `CGClearPbuffer@00012291`):
+`drm-wildcat/wildcat_3d_bootstrap.h`, from RHEL3 `ICDClear` →
+`CGClear` / `CGClearPbuffer`):
 
 | Word | Meaning |
 |---|---|
@@ -1582,14 +1570,14 @@ full-surface fill **[HW]**.
 
 The five registers are a contiguous run `0x20d6`-`0x20da`, so the group word is
 `0x6407c000` — byte-identical to what the RHEL3 clear producer
-`ICDClear@000113db` emits, with payload order
+`ICDClear` emits, with payload order
 `enable / colour write mask / colour / depth / stencil` **[VENDOR]**. The
-Solaris producer `ogl_ifb_fast_clear@0011c684` and the jfb power-management
-replay `ifb_restore_fastclear@0011b3e4` prepend `CG_PLSCTRL` (bank-0x64 bit 9)
+Solaris producer `ogl_ifb_fast_clear` and the jfb power-management
+replay `ifb_restore_fastclear` prepend `CG_PLSCTRL` (bank-0x64 bit 9)
 to the same run, giving `0x6407c200`; because 9 < 14 the colour mode is then the
 *first* payload word, which a reader transcribing the Solaris stream must expect
 **[VENDOR]**. Their names are attested independently in the Solaris kernel
-driver, whose power-management save routine `ifb_save_fastclear@0011b25c` passes
+driver, whose power-management save routine `ifb_save_fastclear` passes
 the strings `"cougar->FastClearEnable"` … `"cougar->FastClearStencil"` against
 display-register offsets `0x358`..`0x368` — exactly this run **[VENDOR]**.
 
@@ -1624,7 +1612,7 @@ static inline wc3d_u32 wc3d_fastclear_op_word(wc3d_u32 color_mode)
 Bits 23:16 of a ControlPlanesFill are a per-plane write-enable mask and bits
 15:8 the per-plane data byte; this is the data-equals-enable special case. The
 arithmetic is the Solaris fast-clear producer's
-(`ogl_ifb_fast_clear@0011c684`), and it reproduces exactly the two literals the
+(`ogl_ifb_fast_clear`), and it reproduces exactly the two literals the
 RHEL3 producer selects between (`0x13040400` and `0x13080800`) — which is what
 licenses computing it instead of copying a constant **[VENDOR]**. The selector
 must follow whatever colour mode the *fill* uses, or the tag lands in an image
@@ -1932,7 +1920,7 @@ softpipe's tile cache and reads a native-owned destination colour buffer before
 core Mesa writes it. This preserves colour channels masked by RETURN and
 pixels outside its rectangle. The software colour pack/unpack uses the linear
 format when `GL_FRAMEBUFFER_SRGB` is disabled, matching the native colour
-bytes. The [dated acceptance](../findings/final_push/07_accum_authoritative_2026-10-31.md)
+bytes. The acceptance probe
 covers positive native operations, negative fallback, source capture after a
 colour clear, scissored replay, masked RETURN and unchanged outside pixels.
 
@@ -1957,7 +1945,7 @@ independently attested. The jitter-shuffle port is nevertheless reachable from
 the command stream: the reference kernel uploads its 64-word table as
 `0x6b020000` inside the multisample store's PassThrough frame
 (`wc_msaa_init_store_locked()` in `drm-wildcat/wildcat_dma.c`, replaying the
-vendor's `CGJitterShuffleTable@00048a60`) **[VENDOR]**, and that frame is what a
+vendor's `CGJitterShuffleTable`) **[VENDOR]**, and that frame is what a
 working four-sample visual runs **[HW]**. The two jitter uploads are the same
 shape one opcode apart — `0x6a020000` + 128 words and `0x6b020000` + 64 words —
 and the low half of both operands, `0x020000`, is undecoded. (The multisample
@@ -2012,7 +2000,7 @@ the unnamed holes `0x2097`, `0x20c1`, `0x20c4`, `0x20c6` and `0x20dc`-`0x20df`
 
 | Register | Verdict |
 |---|---|
-| `CG_CLRTST1CTRL` `0x20b5` | **it is the 2D colour key.** Its only producer in nine binaries is the DDX's `wcSetTransparencyColor@0x17eae`, which emits `{0x63000020, colour & 0xffffff \| 0x02000000}` for XAA transparent stipple and tile blits. Bits 23:0 are the key colour; bit 25 reads as the compare enable — **inferred from the default-off/enable-on pattern, not proved.** There is **no disable path anywhere**, so the key stays programmed after the first transparent blit **[VENDOR]** |
+| `CG_CLRTST1CTRL` `0x20b5` | **it is the 2D colour key.** Its only producer in nine binaries is the DDX's `wcSetTransparencyColor`, which emits `{0x63000020, colour & 0xffffff \| 0x02000000}` for XAA transparent stipple and tile blits. Bits 23:0 are the key colour; bit 25 reads as the compare enable — **inferred from the default-off/enable-on pattern, not proved.** There is **no disable path anywhere**, so the key stays programmed after the first transparent blit **[VENDOR]** |
 | `CG_CLRTST2CTRL` `0x20b6` | **no producer** in any of nine binaries; only the bulk default-state word writes it, with `0x07000000`. Function unknown |
 | `CG_USRCLRIMGCLMPLOW`/`HIGH` `0x2088`/`0x2089` | the `GL_INGR_color_clamp` MIN and MAX clamps of the *pixel-transfer* path, loaded as a pair by `0x61000300`, one byte per channel with red in bits 7:0, armed only when a clamp is non-default. Three emitters, all in the pixel path **[VENDOR]** |
 | `CG_BLNDREF` `0x20bc`, `CG_BLNDMASK` `0x20bd` | written only by the bulk default-state words; exhaustive sweeps find no producer. Their existence is what makes a split RGB/alpha blend equation look feasible, and their silence is why it is refused (§10.8.4) |
@@ -2030,7 +2018,7 @@ environment colour" is a trap the register names invite.
 
 Dither is **geometry-mode bit 28**, not a `CG_DLCTRL` field. RHEL3's gate has
 one unconditional zero writer, leaving its enable arm dead. Solaris
-`ogl_ifb_eval_dither@0012b63c` independently proves the bit: it sets or clears
+`ogl_ifb_eval_dither` independently proves the bit: it sets or clears
 `0x10000000` in the word loaded through `0x61000001`, but returns before the
 write for a 32-bit draw or read drawable **[VENDOR]**. The reference driver
 supports only 32-bit visuals, so it does not enable this bit. The kernel's
@@ -2148,7 +2136,7 @@ batches, not the passes. See [§15](15-testing-and-instruments.md).
 * **The reset image's word `0x025`.** Decoded through the bank formula, word `0x022` of the
   captured system state is `CG_PLSCTRL` — the framebuffer-mode register whose bit 31 is the no-alpha
   selector, and the word the Solaris default-state routine initialises as the colour mode
-  (`aStateWords08[0x22] = 0x02000004`) — and word `0x025` is `CG_FASTCLREN`. Clearing bit 31 of
+  (`0x02000004`) — and word `0x025` is `CG_FASTCLREN`. Clearing bit 31 of
   word `0x025` for an alpha-bearing target has no effect on stored alpha **[HW]**: destination
   alpha comes from the typed `CG_PLSCTRL` loads
   ([§10.9.2](#1092-cg_plsctrl-0x20d1-word-0x64000200-and-the-no-alpha-bit)), and that write clears

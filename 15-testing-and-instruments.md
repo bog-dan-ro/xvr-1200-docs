@@ -993,6 +993,11 @@ test is right rather than the driver being self-consistent.
 `drm-wildcat/tests/probe/gaterun.sh` welds correctness and performance together and refuses to
 print a number if any gate fails:
 
+The dual-head arm is opt-in: `DUAL_HEAD=1 gaterun.sh <tag>` runs it before the
+single-head suites. Both displays must be connected and awake; the TV drops HPD
+in standby. The default gate covers one display. Record a separate dual-head
+result when validating both display pipelines.
+
 ```
 # gaterun.sh -- gate FIRST, measure second.  Never quote an fps without this.
 #

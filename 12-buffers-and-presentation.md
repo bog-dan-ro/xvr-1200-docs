@@ -134,15 +134,15 @@ Note the 3D path writes an all-ones `CG_IMGWRTMASK`; the RGB-only plane mask of
 Bit meanings, all vendor-derived:
 
 - **Bit 7 (`0x80`) is the explicit DRAW pixel-buffer base enable, bit 13 (`0x2000`) the explicit
-  READ base enable.** RHEL3 `TCProcessRequestBuffer@0x00033f2f` writes
-  `dwStereoBufferOffset = pDrawable->pixelBufferPitchAndBase` only under
-  `if ((char)dwColorModeControl < 0)` — exactly bit 7 — and, when bit 7 is set with a null pixel
+  READ base enable.** RHEL3 `TCProcessRequestBuffer` writes
+  `stereo_buffer_offset = pDrawable->pixelBufferPitchAndBase` only under
+  `if ((char)color_mode_control < 0)` — exactly bit 7 — and, when bit 7 is set with a null pixel
   buffer allocation, deliberately forces an empty clip instead **[VENDOR]**.
 - **`0x104`** is the 32-bit-colour draw/read buffer-0 selector pair. Solaris
-  `ogl_ifb_init_mpg_info@0x00123cb8` fills a single-buffered 32-bit window's draw/read selector
+  `ogl_ifb_init_mpg_info` fills a single-buffered 32-bit window's draw/read selector
   pair with `{4, 0x100}` **[VENDOR]**.
 - **`0x02000000`** belongs to the vendor default word: Solaris
-  `ogl_ifb_init_default_state@0x0016b0ac` initialises the live colour-mode word to `0x02000004`
+  `ogl_ifb_init_default_state` initialises the live colour-mode word to `0x02000004`
   **[VENDOR]**.
 - **Bit 24 (`0x01000000`) selects the physical IMAGE the geometry pipeline renders into.**
   See [§12.3.3](#1233-selecting-the-drawn-image-colour-mode-bit-24) for the measurement.
@@ -163,10 +163,10 @@ That matches both vendors for a window: RHEL3 writes a base only when bit 7 is s
 The alpha bit is bit 31 of the same colour-mode word: set means "no alpha buffer". The reference
 kernel ORs `WC3D_FRAMEBUFFER_MODE_NO_ALPHA` into a target's colour and clear modes when the target
 has no alpha buffer. The vendor sets it for a config whose `alphaSize` is 0 and clears it for
-one with an 8-bit alpha buffer (`WCRendInitializeContext@0x0004ef2e`, driven off
-`pFbConfig->alphaSize`, with `__CGValidateFragmentSystemRegisters@0x001019da` preserving the bit
+one with an 8-bit alpha buffer (`WCRendInitializeContext`, driven off
+`fb_config->alphaSize`, with `__CGValidateFragmentSystemRegisters` preserving the bit
 across every later draw-buffer change); the RHEL3 DDX really did advertise such visuals —
-`WCDescribeVisualConfig@0x00013cfb` sets `alphaSize` 8 with mask `0xff000000` **[VENDOR]**. That
+`WCDescribeVisualConfig` sets `alphaSize` 8 with mask `0xff000000` **[VENDOR]**. That
 is the top byte of the 32-bit pixel this driver already allocates, so destination alpha costs no
 memory. The kernel's `alpha_buffer` module parameter defaults to 1.
 
@@ -302,7 +302,7 @@ new plan, then bumps a target generation counter. Ownership and exclusions:
   path also clears the owner defensively if the ordering boundary cannot run. For a render-node
   file, `DISPLAY` is not a target it may select, so the same request is its *unbind*.
 - Selecting a target from a primary node resets `double_buffered`, `display_image`, `draw_image`
-  and `drawn_since_swap`, and drops the hardware accumulation store, because its addresses are
+  and the drawn record, and drops the hardware accumulation store, because its addresses are
   derived from the target. A render-node bind touches none of that state: it belongs to whoever
   is presenting.
 
@@ -420,11 +420,11 @@ Which image the RAMDAC sources is chosen by an ordinary RGB **control-plane fill
 screen rectangle. The header word is `0x13010000 | (buffer << 8)`, so `0x13010000` selects
 IMAGE0 and `0x13010100` selects IMAGE1.
 
-Producer evidence: Solaris `ogl_ifb_fill_control_planes@0x0011aa78` emits exactly
-`0x13010000 | (nBuffer << 8)` for ordinary non-indexed RGB, and its closing `0x5c0000ff` is
-independently initialised by `ogl_ifb_init_default_state@0x0016b0ac`. The RHEL3 path agrees
-independently: `WCCreateSwapRequestBuffers@0x00021df1` selects
-`__CGControlPlanesFillRequestHeaders[...]` and `CGSwapBuffers@0x000219c0` XORs the drawable's
+Producer evidence: Solaris `ogl_ifb_fill_control_planes` emits exactly
+`0x13010000 | (buffer << 8)` for ordinary non-indexed RGB, and its closing `0x5c0000ff` is
+independently initialised by `ogl_ifb_init_default_state`. The RHEL3 path agrees
+independently: `WCCreateSwapRequestBuffers` selects
+`__CGControlPlanesFillRequestHeaders[...]` and `CGSwapBuffers` XORs the drawable's
 buffer flag before picking the prebuilt request **[VENDOR]**.
 
 The packet this driver sends is 17 words (`wc3d_build_swap()`, `WC3D_SWAP_WORDS`):
@@ -458,7 +458,7 @@ after 0x13010100 / IMAGE1:  bc35b6b2  bc35b6b2  bc35b6b2
 after 0x13010000 / IMAGE0:  9d6af8d8  9d6af8d8  9d6af8d8
 ```
 
-The bank-`0x64` prefix frame is transcribed from Solaris `ogl_ifb_swap_buffers@0x0011b3b0`,
+The bank-`0x64` prefix frame is transcribed from Solaris `ogl_ifb_swap_buffers`,
 which emits it immediately before the fill. Its operand register is named
 (`CG_DSKTPCLPCTRL`, dword index `0x20c9`). An interleaved ten-pair MISR experiment on 2026-11-03
 isolated it: all ten prefix-on and all ten prefix-off trials produced exactly the same two
@@ -564,8 +564,8 @@ The hidden form puts the band on the other image instead: the device goes double
 **IMAGE0 displayed and IMAGE1 drawn**, the readback already follows the draw image, and X's 2D
 writes keep going to IMAGE0. Unlike the exclusive request it takes no ownership:
 
-- any number of files may hold it, up to a fixed table of `WC3D_HIDDEN_DRAW_FILES` = 8 (a ninth
-  windowed GL client gets `-ENOSPC` and renders as before);
+- any number of files may hold it: membership is recorded per open file, so the number of
+  windows is bounded only by the number of open DRM files;
 - it never suppresses the 2D scanout path;
 - a `SUBMIT_SWAP` from such a file is **only** the render-finished boundary — the displayed
   image is never changed by it, because selecting IMAGE1 for display would put the band on the
@@ -608,12 +608,12 @@ Only the image the band lives in moved; every windowed rule in
 
 | Vendor | Function | Contribution |
 |---|---|---|
-| Solaris `oglSUNWjfb.so.7` | `ogl_ifb_fill_control_planes@0x0011aa78` | emits `0x13010000 \| (nBuffer << 8)` |
-| Solaris | `ogl_ifb_swap_buffers@0x0011b3b0` | the bank-`0x64` prefix, then the fill |
-| Solaris | `ogl_ifb_init_default_state@0x0016b0ac` | colour-mode word `0x02000004`; the `0x5c0000ff` closing word |
-| RHEL3 kernel | `WCCreateSwapRequestBuffers@0x00021df1` | builds the prebuilt per-drawable swap stream with nine patchable sync slots |
-| RHEL3 kernel | `CGSwapBuffers@0x000219c0` | XORs the drawable buffer flag, patches the sync slots, submits with `CGStartDma` |
-| RHEL3 DRI | `WCSwapBuffers@0x0004fde8` | client-side finish, then ioctl `0x20040`; **no lock and no wait afterwards** |
+| Solaris `oglSUNWjfb.so.7` | `ogl_ifb_fill_control_planes` | emits `0x13010000 \| (buffer << 8)` |
+| Solaris | `ogl_ifb_swap_buffers` | the bank-`0x64` prefix, then the fill |
+| Solaris | `ogl_ifb_init_default_state` | colour-mode word `0x02000004`; the `0x5c0000ff` closing word |
+| RHEL3 kernel | `WCCreateSwapRequestBuffers` | builds the prebuilt per-drawable swap stream with nine patchable sync slots |
+| RHEL3 kernel | `CGSwapBuffers` | XORs the drawable buffer flag, patches the sync slots, submits with `CGStartDma` |
+| RHEL3 DRI | `WCSwapBuffers` | client-side finish, then ioctl `0x20040`; **no lock and no wait afterwards** |
 
 The vendor's stream shape is important for [§12.4.5](#1245-the-vendors-alternative-an-in-stream-vblank-wait):
 its swap is *one* asynchronous DMA request whose vblank wait is inside the command stream.
@@ -1363,7 +1363,7 @@ The vendor never reads colour pixels with the CPU.
 
 ### 12.6.2 The ordered read: three DMA phases
 
-RHEL3 `ICDReadPixels@0x0001e6e5` processes the client's queued command buffer and then issues a
+RHEL3 `ICDReadPixels` processes the client's queued command buffer and then issues a
 three-phase ordered DMA — a PassThrough open, a device-to-host read descriptor carrying the read
 frame, and a synchronised close — so the **engine** performs the read, in the same FIFO as the
 draws and therefore behind them by construction **[VENDOR]**.
@@ -1401,7 +1401,7 @@ The render command is **derived, not guessed**:
 
 | Buffer | Word | Derivation |
 |---|---|---|
-| Colour | `0x41f08002` | `__CGSetupICDPixels@0x000f7cf6` maps `GL_RGBA` to format index 8; `__CGColorFormatUB[8]` (DRI `0x0022d560+0x20`) = `0x00f08000`; `__TCReadPixels@0x0013cf4c` ORs in `0x41000002` |
+| Colour | `0x41f08002` | `__CGSetupICDPixels` maps `GL_RGBA` to format index 8; `__CGColorFormatUB[8]` (DRI `0x0022d560+0x20`) = `0x00f08000`; `__TCReadPixels` ORs in `0x41000002` |
 | Depth | `0x43001002` | `__TCReadPixels` at `0x0013d27c`, four bytes per pixel |
 | Stencil | `0x44001002` | the same form with the buffer nibble changed |
 
@@ -1412,11 +1412,11 @@ element width **[VENDOR]**.
 
 The read frame carries the target's colour-mode word, whose IMAGE1 bit tracks the current draw
 image. By default the engine reads the draw image — the usual `GL_BACK`. RHEL3's
-`ICDReadPixels` passes `dwTcFramebufferMode` into the same frame word. A later
+`ICDReadPixels` passes the tc framebuffer mode word into the same frame word. A later
 consumer trace found the selector inside that mode: `__glim_ReadBuffer` writes
-context offset `0x70b8`, and `__CGValidateFragmentSystemRegisters@001019da`
+context offset `0x70b8`, and `__CGValidateFragmentSystemRegisters`
 adds `0x100` for front or `0x200` for back before emitting `0x64000200`.
-The field at `0x70bc`, misleadingly named `dwPixelReadBuffer`, has no read
+The field at `0x70bc`, misleadingly named the pixel read buffer word, has no read
 consumer. See `findings/final_push/07_frontread_repro_2026-10-22.md`
 **[VENDOR]**.
 
@@ -1443,7 +1443,7 @@ reads coherent **[HW]**.
 
 **Byte order.** The DMA delivers `[R,G,B,A]` ascending. Proved twice: the vendor's post-read
 conversion is deliberately *not* consulted for `GL_UNSIGNED_BYTE` in
-`__TCReadPixelsRGBtoRGB@0x0013d66a` (its condition excludes type index 1), and the in-tree
+`__TCReadPixelsRGBtoRGB` (its condition excludes type index 1), and the in-tree
 present path reassembles exactly those bytes. `le32_to_cpu()` of `[R,G,B,A]` is the red-low
 permutation, so the same conversion the aperture path uses yields canonical ARGB8888 **[HW]**.
 `drm-wildcat/tests/wcreadback.c` cross-checks the ioctl against BAR0 and against two different
@@ -1535,8 +1535,8 @@ Both return **one native-endian 32-bit word per sample**, top-first rows, throug
 `wc_zs_readback_locked()` — the same three control blocks, the same 32-row chunking, the same
 bottom-up row reversal as the colour path.
 
-The depth contract comes from the vendor. `WCRendInitializeContext@0x0004ef2e` stores
-`dwDepthMaxValue = 0xffffff00` at `0x0004f042` and a read-pixels normalization scale of
+The depth contract comes from the vendor. `WCRendInitializeContext` stores
+`depth_max_value = 0xffffff00` at `0x0004f042` and a read-pixels normalization scale of
 `0x2f800001` (about `1 / 2^32`) at `0x0004f060` **[VENDOR]**. For `GL_UNSIGNED_INT` with the
 default depth scale 1.0 and bias 0.0, the vendor's four-byte fast path returns the hardware words
 **unconverted** (only applying a byte swap if `GL_PACK_SWAP_BYTES` asks). So the raw word is the
@@ -1732,7 +1732,7 @@ fast-clear tag first (the copy both reads and writes the colour planes), checks 
 and bounds, and drains the ring, so the copy lands strictly behind every queued draw.
 
 The vendor's frame is a 12-word block per initialised screen inside a PassThrough envelope
-(`ICDCopyPixels@0x0001deca`) **[VENDOR]**. This driver concatenates the vendor's two halves,
+(`ICDCopyPixels`) **[VENDOR]**. This driver concatenates the vendor's two halves,
 since it owns both, giving 38 words unzoomed (`WC3D_COPY_WORDS`) and 46 zoomed
 (`WC3D_COPY_ZOOM_WORDS`):
 
@@ -1758,7 +1758,7 @@ emits **[VENDOR]**. The kernel ORs overlap-direction bits into the low nibble.
 
 **The direction bits are overlap handling** (`wc3d_copy_direction()`,
 `drm-wildcat/wildcat_3d_bootstrap.h`), transcribed from
-`ICDCopyPixels@0x0001e043..0x0001e329` for unit zoom: `0x1` walks X right-to-left, `0x2` anchors Y
+`ICDCopyPixels` for unit zoom: `0x1` walks X right-to-left, `0x2` anchors Y
 at the top edge, `0x4` anchors the X source at the right edge, `0x8` anchors the Y source at the
 bottom edge; `0x10`/`0x20` are interlaced read/write and unused here **[VENDOR]**.
 
@@ -1791,7 +1791,7 @@ analysis, because the two images do not alias **[VENDOR]**.
 engine divides those registers by. This stack runs bit 1 **clear** — its Solaris-derived viewport
 companion writes `CG_VPXOFF` = `0xfffffc00` = `-0.5 * 2048` under geometry control `0x80201000` —
 and in that convention the divisor is **2048**. That is exactly the vendor's own bit-clear arm:
-`__CGSetupPipeLine@000f7fa8` (and `__TCDrawPixelsDepth@0016282e` identically) pick the scale from
+`__CGSetupPipeLine` (and `__TCDrawPixelsDepth` identically) pick the scale from
 GCR bit 1 with an `FCMOVE` ladder over the constants at `0x22c704..0x22c714`, giving **2048 with the
 bit clear and 1024 with it set**, and a packet anchor of 4096.0 / 8192.0 **[VENDOR]**. A scale of
 4096 fails under both settings. Measured with a full-frame scan and a three-row runtime sweep at
@@ -1831,8 +1831,8 @@ Wildcat hook **[HW]**.
 
 `glPixelZoom` is a real pair of hardware registers, `CG_ZOOMX` and `CG_ZOOMY` (dword indices
 `0x208a`, `0x208b`), loaded by `0x61000c00`. The vendor's recipe:
-`__glim_PixelZoom@0x000d9e5c` clamps the magnitude to 4095 and converts to **signed 12.19**
-(1.0 = `0x00080000`); `__CGSetupZoomRegisters@0x000f870c` emits
+`__glim_PixelZoom` clamps the magnitude to 4095 and converts to **signed 12.19**
+(1.0 = `0x00080000`); `__CGSetupZoomRegisters` emits
 `{0x00400003, 0x61000c00, x, y}`, ORs **bit `0x800` into the geometry-control word**, and sets
 render-command direction bits 1 and 2 for negative factors **[VENDOR]**.
 
@@ -2478,6 +2478,18 @@ Both copies share the engine-copy rules and the 2048-texel width limit of
 [§11.14.6](11-textures.md#11146-the-engine-copy-into-a-texture-and-its-width-limit). A texture over
 the limit returns `-E2BIG`, which the consumer treats like `-EBUSY`.
 
+A buffer that is not a render target at all — `-ENOENT`, plain memory, such as an X pixmap bound
+with `GLX_EXT_texture_from_pixmap` — is filled on the CPU, and an X compositor re-binds its
+whole-screen pixmap every frame. Once such a buffer is re-bound as the same resource, Mesa keeps a
+copy of the source rows of its last fill, and each later fill compares every row with it byte for
+byte, then converts and uploads only each band of differing rows, as the rectangle its differing
+columns span (`wildcat_vbuf_tex_refill_changed()`). The comparison is exact on purpose: a row kept
+by mistake would stay wrong on screen until it changed again. A band that reaches the last row or
+column also reloads the power-of-two padding that replicates it ([§11.4](11-textures.md)). With
+xfwm4's GLX compositor at 1920×1080, this took the texture path from 72 ms to 35 ms a frame and the
+swap from 37 ms to 6 ms, since a 16 MiB upload no longer precedes it; a dragged window moves at
+13–15 positions per second instead of 9 **[HW]**. `glwctfp` is the pixel oracle for the path.
+
 ABI **1.114** additionally supports bounded partial captures and serial/region
 preservation. Existing `COPY`/`BIND` users remain compatible; the full snapshot
 still contains the complete drawable. The current producer/consumer protocol,
@@ -2641,7 +2653,7 @@ equivalent, with the client drawing into the IMAGE itself.
 | whether the render-finished drain means the display has scanned the result | nothing depends on it: the display select is a later command, released inside vertical blanking ([§12.4.3](#1243-the-held-fill-and-the-vertical-retrace-release-the-default-arm)) |
 | how the vendor arbitrates a read-blocked engine against 2D traffic in a fully queued swap | use the default drain-then-hold swap; the queued arms stay off ([§12.4.4](#1244-the-synchronous-poll-arm-and-the-queued-arm-that-is-off)) |
 | whether the vendor's in-stream vblank wait could replace the interrupt-released hold | measured: Wait `0x1c` lands the fill in blanking but replaces no render finish and leaves the Cougar unreadable; keep the hold ([§12.4.5](#1245-the-vendors-alternative-an-in-stream-vblank-wait)) |
-| whether the XVR-1200 sets the flag that makes `ICDDmaReadPixels@0x0001ed35` split an odd-width read into `(width-1)` + 1 | read odd widths in one piece; no odd-width artefact has been seen |
+| whether the XVR-1200 sets the flag that makes `ICDDmaReadPixels` split an odd-width read into `(width-1)` + 1 | read odd widths in one piece; no odd-width artefact has been seen |
 | whether the copy frame's two IEEE destination words are pixel centres or corners | the copy is pixel-exact with the vendor's values, including single-pixel edge columns ([§12.8.3](#1283-glcopypixels-the-native-in-framebuffer-copy)) |
 | which of the two window-system copies at a swap lands first in X | both carry correct bytes once the freshen runs ([§12.5.3](#1253-freshen-before-every-window-system-copy)), so the order is not observable |
 

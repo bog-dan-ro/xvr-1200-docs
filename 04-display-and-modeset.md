@@ -13,8 +13,7 @@ to the 2D engine ([chapter 5](05-2d-engine.md)) and the command stream
 ([chapter 8](08-command-stream.md)); buffer swapping and presentation policy are
 [chapter 12](12-buffers-and-presentation.md).
 
-Evidence tags: **[HW]** measured on an XVR-1200, **[VENDOR]** derived from the vendor drivers'
-disassembly (the vendor function or table is named), **[INFERRED]** consistent with the evidence but
+Evidence tags: **[HW]** measured on an XVR-1200, **[VENDOR]** what a vendor driver does (the vendor function or table is named), **[INFERRED]** consistent with the evidence but
 not proven. An offset with no vendor name stays numeric. Register byte offsets are BAR1 byte
 offsets; the Cougar word index is `byte / 4`.
 
@@ -63,7 +62,7 @@ Two facts shape everything below.
 ### 4.2.1 One window, selected by routing
 
 The whole display register file — for every pipe — is a single `0x400`-byte window at BAR1
-`0x8000`, mapped by the Solaris driver as `pDisplayRegs` (`ifb_attach`, `ddi_regs_map_setup` with
+`0x8000`, mapped by the Solaris driver as its display-register window (`ifb_attach`, `ddi_regs_map_setup` with
 offset `0x8000`, length `0x400`) **[VENDOR]**. There is **no per-pipe address stride**: the pipe, and
 the Cougar inside it, are selected by writing `CG_GSR` (word `0x2010`, byte `0x8040`) before the
 access. The only genuine per-pipe MMIO stride anywhere in the display path is the video-PLL
@@ -168,7 +167,7 @@ Scanout stride is `next_pow2(width)` **pixels**, not the visible width: `logw = 
 `stride = 1 << logw`. Both 1280 and 1920 give 2048 **[VENDOR]** (`jfb_video_layout`, whose
 `ceil_of_log2` result is masked and placed in the `CG_DIRECT_ACCESS_CONFIGURATION` exponent field).
 The two sides disagree about how wide that field is and it does not matter: the vendor masks the
-exponent to four bits (`ceil_of_log2(w) & 0xf`, genuine source, not a decompiler artefact)
+exponent to four bits (`ceil_of_log2(w) & 0xf`)
 **[VENDOR]**, while the reference driver's decoder reads eight (`(cfg >> 16) & 0xff`,
 [§4.3.4](#434-reading-an-inherited-layout)). Eight bits is a superset of four and returns the same
 answer for every stride this hardware can reach. The two geometry registers are:
@@ -814,9 +813,9 @@ board both calls to `wc3d_plan_target()` must also succeed, including the privat
 reservation after that ladder. Thus raising the coordinate caps does not admit a mode that loses
 its hidden/private storage. The RGB332 path separately retains `WC_SCRATCH_SIZE = 2048 * 1200`.
 
-`wc_modeset()` caches `cpu_vram_bytes = invalid - img0`; the DMA/readback diagnostics use this bound
-instead of the old fixed 30 MiB. BAR0 was already mapped in full; the converted CPU upload row is
-now sized for 4096 pixels (`wildcat_main.c`). Two focused raster witnesses pass **[HW]**:
+`wc_modeset()` caches `cpu_vram_bytes = invalid - img0`; the DMA/readback diagnostics use this bound.
+BAR0 is mapped in full, and the converted CPU upload row is
+sized for 4096 pixels (`wildcat_main.c`). Two focused raster witnesses pass **[HW]**:
 
 | Raster | Stride, pixels | CPU window end | Private base + bytes | Reservation end |
 |---|---:|---:|---:|---:|
@@ -825,9 +824,8 @@ now sized for 4096 pixels (`wildcat_main.c`). Two focused raster witnesses pass 
 
 Both ends are below BAR0's 134,217,728 bytes. The wider witness uses `dma_scanout=0` and exercises
 the enlarged CPU row. Both pass actual scanout identity/inverse signatures and DPMS recovery.
-The Dell P2314T advertises neither timing, so these prove raster generation and memory bounds,
-not monitor compatibility or arbitrary large-mode 3D rendering. Evidence:
-`findings/phase6_kms/h11_large_focused_2026-11-03.log`.
+The monitor used advertises neither timing, so these prove raster generation and memory bounds,
+not monitor compatibility or arbitrary large-mode 3D rendering.
 
 The connector remains DVI-I with preferred depth 24 and minimum framebuffer dimensions 32x32 for
 the hardware cursor. The no-EDID fallback still offers conservative modes up to 1920x1200.
@@ -1277,7 +1275,6 @@ fallback. Ordinary pipe disable also sets the blank bit and both sync enables of
 All four states pass register and scanout recovery checks **[HW]**. Both raw KMS and `xset dpms
 force standby/suspend/off` produce words 2/1/0 and VTG `0x030f1523` at the pinned mode; On restores
 3 and `0x030f1521`. The raw test's scanout signature returns exactly without a modeset.
-Evidence: `findings/phase6_kms/h11_{gamma_dpms_focused,xgamma_dpms}_2026-11-03.log`.
 Harnesses still disable automatic DPMS and screen saving before any graphics measurement.
 
 ### 4.10.3 What a mode-set destroys
@@ -1623,8 +1620,7 @@ no gamma support (`wildcat_display.c`, `wildcat_atomic_check()` / `wildcat_load_
 The raw `wcdisplay` regression proves identity equals bypass bit for bit, legacy inverse gamma
 equals a separately inverted framebuffer, malformed active/inactive blobs fail, and gamma
 survives disable/re-enable **[HW]**. `xgamma -gamma 1`, `0.6`, `1` signs respectively
-`0x34279c3c`, `0x11d5fc2b`, `0x34279c3c` on a fixed X root color **[HW]**. Evidence:
-`findings/phase6_kms/h11_{gamma_dpms_focused,xgamma_dpms,final_focused}_2026-11-03.log`.
+`0x34279c3c`, `0x11d5fc2b`, `0x34279c3c` on a fixed X root color **[HW]**.
 
 ---
 
@@ -1696,7 +1692,7 @@ the sum of the three channels at or above 384 is foreground and below it is back
 sprite is a hardware limit; coloured cursor themes degrade to black and white.
 
 The mode-set read-modify-writes bit `0x80000` of the control word. The vendor sets it for an
-interlaced, non-stereo mode (`(dwTimingFlags & 9) == 8`) and clears it otherwise **[VENDOR]**; the
+interlaced, non-stereo mode and clears it otherwise **[VENDOR]**; the
 bit has no name in any vendor binary and what it does physically is unknown. The Linux driver always
 clears it, because it admits no interlaced mode
 ([§4.7.4](#474-mode-admission-in-the-linux-driver)).
@@ -1876,7 +1872,7 @@ start and then a mode set per pipe **[VENDOR]**. The start itself differs, becau
 | `CG_GCFG`, Cougar 0 / 1 | `0x00001011` / `0x00010111` | `0x00001001` / `0x00010001` |
 | `0x31c8` | `1` | `0` |
 | `CG_VIDEO_CLOCK_CONTROL` after start | `0x01000000` | `0x01000002` |
-| pixel-FIFO `ClkGenCFreqTimes2` | 182 | 166 |
+| pixel-FIFO clock, twice the clock-generator C frequency | 182 | 166 |
 
 Each pipe is then mode-set with its own routing — Main = Load = `0x010f0101` for pipe 0 and
 `0x010f0202` for pipe 1, no slave pass — and `n = 1`. Pipe 1 also takes: its own PLL bank
@@ -1916,13 +1912,12 @@ Two further vendor terms make the two-pipe display work **[HW]**:
 The Linux driver offers the topology as module parameter `dual_head=1`: chosen at probe, head 1 is a
 second CRTC and DVI-I connector (present bit `0x31c0` bit 5, EDID over head 1's DDC), and unload
 restores one pipe. It is 2D only — no geometry program, so no native GL — with no hardware vblank
-and software-paced per-head events. Since accepted `p5dual3-20261114` (ABI 1.113),
-each head has its own hardware cursor, gamma and four-state DPMS. Both clocks,
+and software-paced per-head events (ABI 1.113).
+Each head has its own hardware cursor, gamma and four-state DPMS. Both clocks,
 shared framebuffer viewports and atomic source moves are hardware-checked.
 The default is one pipe. Private single-head engine ioctls are refused in dual mode;
 Xorg uses modesetting with AccelMethod=none, while the Wildcat DDX gives a clean
-configuration error. Full evidence: `findings/final_push/p5_dual_head_2026-11-13/README.md`.
- The laboratory instrument `wildcat_two_pipe`
+configuration error. The laboratory instrument `wildcat_two_pipe`
 ([§4.17](#417-display-instruments-and-measurement-discipline)) remains for experiments with one CRTC.
 
 ---
@@ -2004,25 +1999,24 @@ that mode behind, and the newer RandR form is required because the older one can
 **Remaining display limits:**
 
 1. **The second display head.** `dual_head=1` drives it as a second CRTC
-   ([§4.16](#416-heads-pipes-and-cougars)) **[HW]**. Accepted opt-in 2D operation now includes
+   ([§4.16](#416-heads-pipes-and-cougars)) **[HW]**. Opt-in 2D operation includes
    per-head cursors, gamma/DPMS, hotplug, independent clocks, shared/atomic viewports
-   and software event pacing (`p5dual3-20261114`). The Wildcat DDX refuses this
+   and software event pacing. The Wildcat DDX refuses this
    topology; modesetting with AccelMethod=none is validated. Open: hardware VRT
    synchronization; native GL with two pipes (one Cougar per head, while the 3D
-   paths assume two); B.QS migration to FEATURE2_DUAL_HEAD; why Cougar 1 ignores
+   paths assume two); why Cougar 1 ignores
    BAR0 (`CG_DACFG` bit 15 is written for pipe 1 alone). The vendor configuration tool offers two modes for both heads
    together, `-doublewide` and `-doublehigh`, with `-outputs swapped|direct` and an `-offset` for the
    second stream; both are one framebuffer across the two heads (`SUNWjfb_config` strings)
    **[VENDOR]**.
-2. **Interlace, stereo, genlock and composite-sync output.** A 1080i60 vendor-field-chain trial on
-   2026-11-03 produced stable internal signatures and about 30 full-frame retrace interrupts/s,
-   but Bogdan saw a black screen with only a brief white flash. The timing implementation was
-   reverted; the kernel still rejects interlace. The failed trial does not establish valid
+2. **Interlace, stereo, genlock and composite-sync output.** A 1080i60 trial of the vendor's field chain
+   produced stable internal signatures and about 30 full-frame retrace interrupts/s,
+   but the monitor showed a black screen with only a brief white flash, so the
+   kernel rejects interlace. The failed trial does not establish valid
    connector timing, field phase or the cursor bit's physical effect. Stereo and external
    synchronization lack equipment; composite sync remains untested and rejected. The next
    interlace investigation needs an output-level timing/field oracle, not only MISR.
-   Evidence: `findings/phase6_kms/h11_interlace_{focused,visual}_2026-11-03.log`.
-3. **DPMS Suspend and Standby are now driven.** The raw KMS and X paths exercise all four states
+3. **DPMS Suspend and Standby are driven.** The raw KMS and X paths exercise all four states
    and restore exact timing control and scanout signatures; see [§4.10](#410-blanking-unblank-and-dpms).
 4. **The scanline-compare register `CG_FRMLNINT`** (word `0x2015`) has no producer in any vendor
    binary, so its compare layout and its interrupt relationship are unknown. Vertical retrace is a

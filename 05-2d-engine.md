@@ -11,8 +11,7 @@ register names of [chapter 2](02-register-map.md), and the DMA control-block pro
 [chapter 8](08-command-stream.md); the fragment state these packets set is
 [chapter 10](10-fragment-pipeline.md).
 
-Evidence tags: **[HW]** measured on an XVR-1200, **[VENDOR]** derived from the vendor drivers'
-disassembly (the function or table is named), **[INFERRED]** consistent with the evidence but not
+Evidence tags: **[HW]** measured on an XVR-1200, **[VENDOR]** what a vendor driver does (the function or table is named), **[INFERRED]** consistent with the evidence but not
 proven. Offsets with no vendor name stay numeric.
 
 ---
@@ -129,7 +128,7 @@ offset `+0` of that window: the store takes a deferred bus error, which on sparc
 and not an error return ([§3.14.4](03-probe-init-and-safety.md)) **[HW]**.
 
 The vendor never does it either. In the Solaris `jfb` driver every `Init3` store into the `0x6000`
-window is displaced (`stw g4,[o3+0x40]`, `stw i1,[o3+0x10]`) and there is no store to `[o3]`
+window is displaced (offsets `+0x40` and `+0x10`) and there is no store to offset 0
 anywhere, while `jfb_flush_one_screen` feeds the FIFO by DMA to TBus `0x6000` rather than by a CPU
 store **[VENDOR]**. A useful corollary: the vendor machine-start sequence is *not* excluded by this
 rule, because all of its writes in that window are of the displaced kind.
@@ -169,13 +168,12 @@ packet's own word count from the cache **[VENDOR]**:
 ```
 /* CGSetMachineState, RHEL3 wildcat_driver.o — before its 3-word packet; the
    same shape guards its 7- and 18-word packets and every other FIFO producer */
-while (PWCDev->dwFifoWordsAvailable < 3)
-        PWCDev->dwFifoWordsAvailable =
-                READ_REGISTER_ULONG(pRegisters + 0xc05) & 0x3ff;
-PWCDev->dwFifoWordsAvailable -= 3;
+while (fifo_words_available < 3)
+        fifo_words_available = regs[0xc05] & 0x3ff;
+fifo_words_available -= 3;
 ```
 
-`pRegisters` is a `ULONG *`, so index `0xc05` is BAR1 byte `0x3014` — `PY_GRFSTAT`.
+`regs` is a pointer to 32-bit words, so index `0xc05` is BAR1 byte `0x3014` — `PY_GRFSTAT`.
 
 The reference Linux driver builds much smaller, self-contained packets at the `0x6000` port and
 relies on the engine-idle bit of the routed Cougar status register `WC_STATUS` (`0x8044`, the
@@ -252,7 +250,9 @@ Rung 4 is what distinguishes "the command was consumed" from "the picture is fin
 bottom-up full-screen clear released against the first three rungs was cut mid-sweep and presented a
 partial frame **[HW]**. Ordinary 2D producers use rung 3 alone (`wc_rop_wait`) and are correct
 because they also drain the DMA ring first; anything that *releases a frame* needs all four
-([§12.4](12-buffers-and-presentation.md)).
+([§12.4](12-buffers-and-presentation.md)), and so does the transition from geometry to 2D state
+([§5.14.3](#5143-when-the-restore-runs)): after 3D work the Cougar can read idle while Tomcat still
+holds the tail of a frame.
 
 ### 5.3.3 The wedge latch
 
@@ -408,7 +408,7 @@ The 24-bit `SetPipelineRouting` operand is only partly decoded. What is citable 
 carry the subsystem / Cougar mask: the RHEL3 DDX composes its restore word as
 `0x54ff00ff | ((1 << numCougars) - 1) << 8` (`WCSubsequentScreenToScreenCopy`), which on this
 two-Cougar board evaluates to `0x54ff03ff` — the same word the RHEL3 kernel takes from its screen
-record's `dwColorRouting` field, whose subsystem mask is 3 here **[VENDOR]**. The reference tree names
+record's colour-routing field, whose subsystem mask is 3 here **[VENDOR]**. The reference tree names
 that word the *colour* route and `0x54ff0303` the *alpha* route (`WC3D_MSAA_COLOR_ROUTE` /
 `WC3D_MSAA_ALPHA_ROUTE`, `drm-wildcat/wildcat_3d_bootstrap.h`).
 
@@ -539,7 +539,7 @@ precisely so that `enum & 0xf` *is* the GX code, so no translation table is need
 **The DDX does not duplicate the nibble.** Its helper `wcSetROP` writes `rop << 16`, and its callers
 are the XAA hooks `WCSetupForSolidFill`, `WCFillSolidRects`, `WCSetupForScreenToScreenCopy` and
 `WCFillImageWriteRects`, which `WCInitXAA` installs with every ROP flag word zero — so the framework
-hands them the raw X11 `pGC->alu` and a `GXcopy` fill programs `CG_DLCTRL = 0x00030000`: selector A
+hands them the raw X11 `alu` and a `GXcopy` fill programs `CG_DLCTRL = 0x00030000`: selector A
 only, selector B left zero **[VENDOR]**. Both forms are in use in the vendor stack, sometimes in one
 binary: the RHEL3 kernel's `CGSetMachineState` writes `0x00030000` in its 7-word screen-select packet
 and `0x00330000` in its 18-word default-state packet, and the client-side
@@ -796,7 +796,7 @@ whose header carries `w * h + 7` body words.
 
 The vendor additionally brackets the whole sequence with `wcEnableMidlevelClipping` /
 `wcDisableMidlevelClipping` and sets `NeedToSync` on the way out; when a rectangle exceeds
-`dwCmdBufferThreshold` it re-emits one packet per row (header `0x00400000 | (w + 7)`, extent
+its command-buffer threshold it re-emits one packet per row (header `0x00400000 | (w + 7)`, extent
 `(1 << 16) | w`), and when a single row still does not fit it refuses with
 `"Error: Pixmap too large in WritePixmap Function"` **[VENDOR]**. The reference driver programs no
 clip at all ([§5.11.2](#5112-the-kernels-client-facing-primitives-do-not-clip)) and splits into as
@@ -867,7 +867,7 @@ Getting this wrong is invisible on grey and text content and obvious on anything
 /* drm-wildcat/wildcat_dma.c */
 /* Max words in ONE image-write command. The engine STALLS (ctrl stuck 0x7,
  * display frozen) on transfers much larger than this — hw-hit with ~1MB
- * strips. Value = the DDX's dwCmdBufferThreshold (wcAllocCmdBuffer @0x182a4),
+ * strips. Value = the DDX's command-buffer threshold (wcAllocCmdBuffer),
  * the vendor's proven per-flush cap. Larger flushes must be split into
  * multiple image-writes under this size. */
 #define WC_IMGWR_MAX_WORDS	0x17f3c		/* 98108 words ≈ 384 KB */
@@ -875,8 +875,7 @@ Getting this wrong is invisible on grey and text content and obvious on anything
 
 98,108 words, about 384 KiB. The engine was measured to stall on transfers of roughly 1 MB, with the
 DMA control register stuck at `0x7` and the display frozen **[HW]**; the exact ceiling was never
-bisected. The value used instead is the DDX's own command-buffer high-water mark
-`dwCmdBufferThreshold` — `wcAllocCmdBuffer` allocates a `0x18000`-word command buffer and sets the
+bisected. The value used instead is the DDX's own command-buffer high-water mark — `wcAllocCmdBuffer` allocates a `0x18000`-word command buffer and sets the
 threshold 196 words below its end **[VENDOR]** — so it is a known-good bound, not a measured
 limit **[INFERRED]**.
 
@@ -973,7 +972,7 @@ Three observations bear on it:
 
 - The vendor emits this group with exactly four payloads, the fourth being its colour-mode word:
   `CGSetMachineState` sends `0x64000303`, the window origin, its clip-enable mask, `0x00030000`, and
-  `dwDefaultColorModeControl` (`0x02000104`); the DDX's `WCSetupDefaultMachineState` and the RHEL3
+  its default colour-mode word (`0x02000104`); the DDX's `WCSetupDefaultMachineState` and the RHEL3
   kernel's `CGFBufBlit` send the same four-payload shape **[VENDOR]**. The payload count and the slot
   are therefore settled; only the value's meaning is open.
 - `CG_PLSCTRL` values elsewhere in this stack have the same shape (`0x02000104` for normal
@@ -1231,8 +1230,8 @@ static inline void wc_2d_machine_state_jfb(void __iomem *regs)
 	writel(WC_CG_ENVELOPE_OPEN, reg);
 
 	writel(WC_CG_PACKET_HEADER(17), reg);
-	writel(0x54ff03ff, reg);		/* HScreen[0].dwColorRouting */
-	writel(WC_CG_LOAD_ROUTING_ALL, reg);		/* HScreen[0].dwClipRouting */
+	writel(0x54ff03ff, reg);		/* screen 0's colour routing */
+	writel(WC_CG_LOAD_ROUTING_ALL, reg);		/* screen 0's clip routing */
 	writel(WC_CG_LOAD(0x61, CG_GCR), reg); writel(0, reg);
 	writel(WC_CG_2D_FRAGMENT_GROUP_STEN, reg);
 	writel(0, reg); writel(0, reg); writel(0x00330000, reg);
@@ -1273,13 +1272,18 @@ static int wc_restore_2d_machine_locked(struct wildcat_device *wc)
 {
 	if (!wc->context3d.machine_3d)
 		return 0;
+	ret = wc_3d_settle_locked(wc);		/* FIFO empty, ladder bit, Tomcat idle */
+	if (ret)
+		return ret;
 	if (!wc_rop_wait(wc->regs)) {
+		wc_stuck_snapshot(wc, 1, "3D-to-2D pre-restore idle timeout");
 		wc_engine_wedge(wc, "3D-to-2D pre-restore idle timeout");
 		return -ETIMEDOUT;
 	}
 	wc_write_gsr(wc, wc->gsr_main);
 	wc_2d_machine_state_jfb(wc->regs);
 	if (!wc_rop_wait(wc->regs)) {
+		wc_stuck_snapshot(wc, 2, "3D-to-2D machine-state timeout");
 		wc_engine_wedge(wc, "3D-to-2D machine-state timeout");
 		return -ETIMEDOUT;
 	}
@@ -1290,6 +1294,39 @@ static int wc_restore_2d_machine_locked(struct wildcat_device *wc)
 
 The caller has already drained the DMA ring and holds the single producer mutex. Every 2D consumer
 routes through it: the fill/copy ioctl, the upload ioctl, and both scanout flush paths.
+
+**The transition waits for the geometry engine, not just for the ring.** A drained ring says that
+the DMA engine has pushed its words into the input FIFO, and `WC_STATUS_DONE` says that the Cougar
+is idle — and the Cougar idles between primitives while Tomcat is still transforming a frame's last
+batch. `wc_3d_settle_locked()` therefore first waits for rungs 2 to 4 of the ladder
+([§5.3.2](#532-the-drain-ladder)): input FIFO empty, the ladder bit, Tomcat idle. Nearly every
+transition finds them already true, at the cost of two register reads; the rest spin briefly and
+then sleep. A geometry engine that has not drained in two seconds has stopped, and that is a wedge.
+`wildcat_state` reports the waits on its `restore_settle` line.
+
+Without that wait, the PassThrough packet can enter the FIFO behind the unfinished tail of a frame.
+Xorg with xfwm4's XRender compositor and a windowed Quake III `four` timedemo hit it in seven of nine
+runs, always in the same stretch of the demo, on two kernels; with the wait, twenty of twenty runs
+passed **[HW]**:
+
+- sampled immediately after the transition's 24 words, the one transition of 2440 that found
+  Tomcat busy, with 135 words of the frame still queued ahead of the PassThrough packet
+  (`PY_GRFSTAT 0x61`, `TC_CSR 0x401`), is the one that stalled;
+- afterwards **both** Tomcats read `TC_CSR 0x511` — `0x100`, REQ error — with the same
+  `LAST_VAL_HDR` on both units and no command header the driver emits (`0x3f800000`, `1.0f`, in one
+  stall; `0x76c17442` in another), and the FIFO was empty: nothing overflowed and nothing moved again;
+- the stall shows either as `3D-to-2D machine-state timeout` (the Cougar never finishes, `CG_CSR`
+  `0x10001`), or, when the Cougar happens to finish, as a ring drain timeout with `NEXTCB == CURCB`
+  behind the next image-write, with the 256-word FIFO full (`PY_GRFSTAT 0x0a`);
+- it is timing-sensitive: a build that only read four status registers before the 24 words never
+  stalled in thirteen runs.
+
+How the Tomcats lose their framing is not known — no word of the transition is either value. The
+vendor kernel performs this transition after `CGWaitDma()` (a four-byte fence to the null sink
+`0x40f0`, i.e. DMA consumed) and gates each PIO word on `PY_GRFSTAT` free space
+([§5.3.1](#531-the-vendors-free-space-rule-and-the-reference-drivers-idle-bit)) **[VENDOR]**;
+nothing shows it waiting for Tomcat idle there. The settle is the stronger condition and costs
+nothing measurable.
 
 **A read-only 3D operation dirties this state too.**
 Colour readback, depth/stencil readback, the native engine copy and the framebuffer transfer all
@@ -1393,28 +1430,19 @@ void wc_dma_warmup(struct wildcat_device *wc)
 }
 ```
 
-Why the window exists, and whether it is count-based or time-based, is unknown.
-
-**2026-11-04 lab control (withdrawn branch):** the opt-in `warmup_probe=1` sampled twelve fresh rows
-with a different RGB pattern per load. All twelve match before blind warmup,
-with 0/1/4/32 null fences, a 10 ms delay, point-table omission, and the vendor
-idle ladder. Recovery also matches all twelve RGB values after display
-restoration. A first same-row sampler prefetched later rectangles and could
-reuse an old load's pattern; its alternating result is discarded. These
-controls do not reproduce the older window or classify its clock/count
-mechanism. Retain the six writes. See
-[handoff 13](../findings/final_push/13_execution_2026-11-04.md).
+Why the window exists, and whether it is count-based or time-based, is unknown. A later
+control that sampled twelve fresh rows per load — before any warm-up, with 0/1/4/32 null fences,
+a 10 ms delay, without the point table, and under the vendor idle ladder — matched every time and
+did not reproduce the window, so it does not classify the mechanism either. Keep the six writes.
 
 ### 5.15.4 Synchronous strips stall; the chained ring does not
 
-**2026-11-04:** `dma_ring=0 dmabench=50` reproduces ctrl 7 twice, including
+`dma_ring=0 dmabench=50` reproduces ctrl 7 twice, including
 after a fresh reboot, with a single host-to-FIFO CB whose link is zero. The
-benchmark was constructing its shared bounce outside dma_mutex while fbcon
-could use it, so this control has a software race. The `f8f0c96` locking
-trial also removed per-transfer drains and preceded shutdown hangs. It is
-withdrawn by `f4c8a45`; the accepted DMA behavior is restored. The race's
-role in the wedge and the rare production ring/ordered-read stalls remain
-unproved. See the [review](../findings/final_push/13_review_2026-11-05.md).
+benchmark constructs its shared bounce outside `dma_mutex` while fbcon
+can use it, so this control has a software race; the race's
+role in the wedge and the rare production ring/ordered-read stalls are
+unproved.
 
 The reference driver carries two carriage strategies, and the difference is not cosmetic.
 
@@ -1888,9 +1916,9 @@ needed before the kernel 2D path could reach ordinary desktop drawing **[INFERRE
 
 The GL client driver never calls the 2D ioctls; it carries a copy of the interface header only.
 
-### 5.17.7 Current-kernel measurement and EXA routing (2026-11-04)
+### 5.17.7 Measurement and EXA routing
 
-Handoff 12 rechecks the decision on ABI 1.107 with a 64-slot ring **[HW]**.
+The decision is measured with a 64-slot ring **[HW]**.
 Production mixed EXA pins the screen pixmap in system memory: enabling the
 three options produces no ordinary 2D engine operations. Native GL snapshot
 presentation is a separate clipped 3D path and can independently increment
@@ -1902,14 +1930,11 @@ clean timing-only shadow/engine/engine/shadow comparison, fourteen samples
 per control, takes **4893.853 versus 5360.708 ms** per twelve-action mixed Qt
 sample: **9.54% slower** with the engine. All three hardware counters are
 positive, ioctl failures are zero, image hashes agree and the kernel-message
-diff is empty. The earlier broad sweep includes large-fill wins, but does
-not overturn this application result. Its separate perf pass emitted sample
-throttling messages and remains diagnostic evidence.
+diff is empty. A broad sweep includes large-fill wins, but does
+not overturn this application result.
 
-The defaults stay off and the handoff stops before adding Composite or more
-2D primitives. Production EXA's pinned-root routing is an additional issue a
-future redesign must address while retaining native GL. See the
-[measurement, profiles and limits](../findings/final_push/12_execution_2026-11-04.md).
+The defaults stay off. Production EXA's pinned-root routing is an additional issue a
+redesign must address while retaining native GL.
 
 ---
 
