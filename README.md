@@ -12,6 +12,8 @@ and sequence quoted here is one that stack actually emits.
 The set documents the **hardware protocol**, not one implementation. Where a fact is specific to the
 reference stack — a module parameter, an ioctl, an environment variable — it says so.
 
+Report all XVR-1200 documentation issues in the [Sun issue tracker](https://github.com/bog-dan-ro/sun/issues).
+
 ## How to read it
 
 Start with [chapter 1](01-hardware-overview.md). It is short, and everything else assumes it,
