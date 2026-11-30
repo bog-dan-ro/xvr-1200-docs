@@ -199,7 +199,7 @@ install loads the module at boot with every parameter at its default
 | `swap_queue` | 0644 | 0 | 0 = drain and finish in the ioctl, then hold the display-select; 3 = a worker runs the finish triplet at the quiesced boundary; 1 and 2 are broken diagnostics kept for the record ([§12.4.4](12-buffers-and-presentation.md#1244-the-synchronous-poll-arm-and-the-queued-arm-that-is-off)) |
 | `target_switch_queued` | 0644 | 1 | queue a switch to a private target behind a sole, already-flushed held swap; 0 drains at every target switch |
 | `present_copy` | 0644 | 1 | serve `PRESENT_COPY` and `SCANOUT_LEASE` and advertise their feature bits ([§12.12.5](12-buffers-and-presentation.md#12125-the-scanout-lease-a-producer-draws-straight-into-the-hidden-image)) |
-| `zs_readback_explicit` | 0644 | 1 | let the owner of an explicit target read the device-global depth/stencil store; 0 refuses it |
+| `zs_readback_explicit` | 0644 | 1 | allow the owner to read an explicit target's depth and stencil. 0 refuses the read |
 | `swap_prefix` | 0644 | true | lab: send the seven-word desktop-clip frame ahead of the display-select fill; 0 omits it |
 | `swap_stream_wait`, `swap_wait_drain` | 0644 | 0 | lab: the vendor's in-stream vblank waits ([§12.4.5](12-buffers-and-presentation.md#1245-the-vendors-alternative-an-in-stream-vblank-wait)) |
 

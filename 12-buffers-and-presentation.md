@@ -56,7 +56,7 @@ What follows from that:
 | `glReadPixels` is a real device operation, not a memory read of a client buffer | [§12.6](#126-colour-readback) |
 | A page flip is a copy into the fixed IMAGE storage, not a base-address change | [§12.10.4](#12104-present-msc-vblank-queueing-flips-and-unflip) |
 | The kernel admits at most one exclusive GL display owner; ABI 1.107 additionally requires the X master's grant for registered clients | [§12.3.4](#1234-the-buffering-mode-is-device-global), [§12.10.5](#12105-scanoutdirect-and-why-the-damage-flush-is-the-real-presentation-path) |
-| A Wayland client draws into the private reservation; its frame reaches the screen by readback, by an engine copy into the compositor's texture, or by a lease on the hidden image | [§12.12](#1212-render-node-clients-and-a-compositor) |
+| A Wayland client draws into its own extent in the private arena. Its frame reaches the screen by readback, by an engine copy into the compositor's texture, or through a lease on the hidden image | [§12.12](#1212-render-node-clients-and-a-compositor) |
 
 ---
 
@@ -64,11 +64,9 @@ What follows from that:
 
 ### 12.2.1 The kernel plans one target from the display mode
 
-The kernel owns the target plan. At every mode-set it builds two `struct wc3d_target` records —
-the display target and one private tiled reservation placed after every buffer base the mode-set
-installed — from the mode's own width, height and stride
-(`drm-wildcat/wildcat_3d_bootstrap.h`, `wc3d_plan_target()`; called from
-`wildcat_modeset.c`, `wc_3d_target_update()`).
+At every mode-set, `wc_3d_target_update_locked()` calls `wc3d_plan_target()` to build two
+`struct wc3d_target` records from the mode's width, height and stride. One describes the display
+target and the other describes the private tiled arena beyond the display planes.
 
 ```c
 target->valid = 1;
@@ -327,21 +325,17 @@ control still modified the original IMAGE1, with no matching word in private eng
 
 ### 12.2.6 Two live destinations: per-file target selection
 
-A device that programs one destination for everybody cannot host a compositor and its clients.
-With a single `context3d.target`, a bind replaces the destination for the whole device, so the two
-guards above become absolute: for as long as any file is double buffered — which is to say, for as
-long as a compositor is running — no other file can bind a target. A Wayland client on a render
-node then gets `-EBUSY` from `RENDER_TARGET/BIND`, binds nothing and falls to software on its first
-frame, where the sticky software-ownership latch keeps the resource for the rest of its life.
-
-The kernel therefore keeps two descriptors live at once:
+The per-file selector originally let one render-node client use the private target while the
+compositor drew into the display target. A second producer's `RENDER_TARGET/BIND` returned
+`-EBUSY`, causing Mesa to draw in software. ABI 1.118 extends the same selection boundary to
+several render-node targets.
 
 | field | meaning |
 | --- | --- |
 | `context3d.shared_target` | what a file that has bound nothing draws into: the display target under a display lease, the private pbuffer otherwise |
-| `context3d.explicit_target` | the one render-target object `target_owner` bound |
-| `context3d.target` | whichever of the two is **programmed at this instant** |
-| `context3d.explicit_programmed` | which one that is |
+| `context3d.explicit_target` | the legacy primary-node target `target_owner` bound |
+| `wildcat_file.render_target` | this render node's binding, with its own VRAM layout |
+| `context3d.target` | the layout selected for the next command builder |
 
 `wc_3d_select_target_locked()` runs at the head of every operation that builds commands — CLEAR,
 DRAW, ACCUM, readback and the copy-pixels path — and puts the *submitting file's own* descriptor
@@ -352,22 +346,29 @@ finished before the next one writes somewhere else.
 
 Two properties make this cheap and safe:
 
-- **The two destinations are disjoint memory.** `wc3d_plan_target()` places the private
-  reservation after every programmed display, depth, stencil and invalid span, so a render
-  client's target overlaps neither IMAGE0 nor IMAGE1. Selection is a re-selection, never a
-  reallocation, and there is nothing to copy.
-- **With nothing bound, nothing happens.** `target_owner` is NULL for every workload that does
-  not use a render-target object, so `want_explicit` is always false, no switch is ever taken,
-  and the call is a struct copy. That copy is also how a swap's IMAGE1 routing reaches the
-  builders: `wc_3d_shared_image1_locked()` writes the routing into `shared_target`, never into
-  another file's private descriptor.
+- **The destinations are disjoint memory.** `wc3d_plan_target()` places the private arena after
+  every programmed display, depth, stencil and invalid span. The kernel then assigns each bound
+  render-node object an aligned extent of its own. Selection leaves those allocations in place.
+- **The selector reuses the current destination.** When the selected binding stays the same,
+  the call refreshes the descriptor without draining. A swap updates the shared display
+  routing through `wc_3d_shared_image1_locked()`, which writes it into `shared_target`.
 
-A render-node owner does not bar the presenting file from the display target, because it can
-never select that target itself (`wc_3d_display_write_allowed_locked()` admits a render node only
-for a target it owns and bound). Nor does a primary-node bind that kept its file's buffering
-([§12.3.8](#1238-an-explicit-target-bind-keeps-the-display-buffering)); both are
-`target_owner_coexists`. Only a primary-node bind by a file that holds no buffering keeps the sole
-binding.
+Extents are cut from all framebuffer memory above the display layout, from the arena's base to
+the end of BAR0, not only from the one display-sized target the mode-set planned. A compositor's
+full-screen extent therefore leaves room for the windows beside it. The native multisample store
+sits at the top of the same memory; it cannot be enabled while any extent is bound, and an extent
+cannot bind while it is active. ABI 1.119 lets a primary-node file that the X master registered
+(`DRM_WILDCAT_FEATURE_X11_CLIENT`) take part in the same allocator by passing
+`DRM_WILDCAT_RENDER_TARGET_SHARED` at BIND. Its depth and stencil are its own. A suspended file
+keeps the colour-only rule, which the kernel applies to an extent just as to the legacy binding.
+An unflagged BIND from a registered client keeps its legacy single-target meaning, and the legacy
+binding and extents exclude each other.
+
+A render-node target coexists with the presenting file's display target.
+`wc_3d_display_write_allowed_locked()` requires a live binding for render-node draws, and the
+master may route one fullscreen client to the display through a scanout lease.
+A primary-node bind that keeps its file's buffering also coexists with display drawing.
+Primary-node binds retain exclusive use of the private arena.
 
 `DRM_IOCTL_WILDCAT_READBACK` follows the same rule and becomes `DRM_RENDER_ALLOW`: a render node
 may read back the target it bound itself, and only that one. The shared target is the screen, and
@@ -1305,6 +1306,17 @@ table is removed; there is no per-window VRAM allocation or eight-client limit. 
 to the membership count; clearing the flags removes it. Membership, not a global mode, is what makes a file's
 drawing hidden — `wc_3d_hidden_draw_has()` is consulted on the submission path, and a hidden file is
 exempt from the scanout-write suppression above, because X must keep painting IMAGE0 for it.
+
+A successful hidden-image request reports in `flags` whether another file already held the image
+when this one joined (`DRM_WILDCAT_DOUBLE_BUFFER_CONTENDED`, ABI 1.119). The first holder keeps the
+band. Two files drawing into one band overwrite each other's colour, depth and stencil between
+swaps, so a registered client that sees the bit binds an independent extent
+([§12.2.6](#1226-two-live-destinations-per-file-target-selection)) and draws there. Membership,
+the count, and ownership are unchanged: the file stays a hidden-image holder, and the X master's
+suspension and grant rules apply to it as before. Mesa selects the extent for the window's
+buffers as it does for any offscreen target, with native depth and stencil, and the frame still
+reaches X through the snapshot copy
+([§12.10.7](#12107-x11-permission-and-snapshot-presentation-abi-1107)).
 
 The remaining hardware conflict is transient:
 
@@ -2302,12 +2314,14 @@ engine into the file-owned kernel offscreen target of
   compare with; the kernel's target planner refuses what does not fit, and the frame then
   falls back to software.
 
-A depth/stencil attachment is admitted. There is only one depth and stencil store, placed by
-the mode-set rather than per colour target, and the owner of an explicit target reads and
-writes it like the display's (`zs_readback_explicit=1`, the default). The probe
-`glwcoffdepth` checks depth, packed stencil, readback and 200 leave-and-rebind transitions,
-with mixed and fully native rendering **[HW]**. `WILDCAT_OFFSCREEN_DEPTH=0` refuses such a
-framebuffer for diagnosis.
+A depth/stencil attachment is admitted. The display uses the depth and stencil planes set by
+the mode-set. An explicit target's depth and stencil follow its tiled allocation **[HW]**.
+Two render-node files retained distinct values through native draws, clears, readbacks, and
+`ZS_WRITE` after a lab build gave them separate backing. ABI 1.118 allocates separate extents for
+render-node clients that opt in to shared bindings. The `glwcoffdepth` probe covers
+mixed rendering and 200 leave-and-rebind transitions. `zs_readback_explicit=0` and
+`WILDCAT_OFFSCREEN_DEPTH=0` disable the corresponding kernel and Mesa paths for diagnosis.
+[Two-target hardware probe](../findings/phase7_dri/bqs_wayland_egl_driver_handoff_2026-09-17.md#two-windowed-opengl-clients-on-the-xvr-1200-2026-11-29).
 
 Excluding `SHARED` is material: an EGL/GBM window was observed with bind `0x10000a` and was being
 redirected into the private target, which broke its swap; excluding presentation and shared
@@ -2352,9 +2366,9 @@ A Wayland client has no X server between it and the kernel. It opens the **rende
 into window-system buffers it allocated itself, and hands each finished buffer to a compositor,
 which is the DRM master and owns the display. On this hardware the client cannot render into its
 own buffer, because the engine draws only into VRAM and the buffer is system RAM
-([§12.1](#121-the-presentation-model-in-one-page)). It renders into the one private VRAM
-reservation instead ([§12.2.6](#1226-two-live-destinations-per-file-target-selection)). The
-presentation problem is therefore how a frame in that reservation reaches the compositor's screen.
+([§12.1](#121-the-presentation-model-in-one-page)). It renders into an extent of the private
+VRAM arena ([§12.2.6](#1226-two-live-destinations-per-file-target-selection)). Each concurrent
+producer gets its own extent. Presentation moves its completed frame to the compositor.
 The reference stack has three answers, from the most general to the fastest:
 
 | Path | What moves the pixels | When it is used |
@@ -2421,14 +2435,14 @@ ioctl, which needs none, kept working **[HW]**.
 #define DRM_WILDCAT_RENDER_TARGET_ATTACH_GEM	5	/* name the target by a GEM object */
 ```
 
-A cookie is scoped to its file: another file gets `-EACCES`, and a destroyed cookie `-ENOENT`.
-Destroying the bound object returns `-EBUSY`, so a client cannot drop a target from under work still
-queued against it; it must unbind first. File close unbinds and destroys everything the file
-owned. Every bound object maps onto the same private reservation, so one file binds at a time and
-a second file's BIND gets `-EBUSY`. A mode-set re-plans a binding whose size still fits the new mode,
-and unbinds a larger one without destroying it. Mesa then binds the same cookie again rather than
-building a new object (`wildcat_cs_render_target_select()`); before it did, the client never
-regained a destination and silently stopped submitting **[HW]**.
+A cookie is scoped to its file. Foreign operations get `-EACCES` and destroyed cookies get `-ENOENT`.
+Destroying a bound object returns `-EBUSY`. Unbind and file close retire queued work before
+the extent can be reused. ABI 1.118 lets render-node callers pass
+`DRM_WILDCAT_RENDER_TARGET_SHARED` at BIND. These clients receive independent extents and must
+re-emit persistent GPU state when a batch may follow another client. Unflagged render-node BIND
+retains the one-file contract for older Mesa. A failed replacement preserves the current binding.
+A mode-set replans live extents and unbinds any that no longer fit, leaving their cookies valid
+for Mesa to rebind. New or relocated backing is cleared before the first use.
 
 **`ATTACH_GEM`** names the bound target by a GEM object — in practice the window-system buffer the
 client is about to hand the compositor. What is shared is a reference, not pixels: the object's own
@@ -2440,10 +2454,10 @@ dma-buf can then ask for an engine copy out of the target the object names.
 A render node ends a frame with `SUBMIT` op `DRM_WILDCAT_SUBMIT_FRAME` (6), not with SWAP and not
 with plain FINISH. FRAME is a render-finished drain, like FINISH, which also sets the bound target's
 **completed-frame token** (`struct wc_render_target`, `frame_ready`). The next write to the target,
-or a change of its attached object, consumes the token. The private reservation is one scratch
-store shared by every buffer the client rotates through, so the token is what tells a consumer that
-the store still holds the frame of the object it was handed. TEXCOPY and PRESENT_COPY read the live
-target only while the token is set and the attached object is the one the consumer names.
+or a change of its attached object, consumes the token. The client's window-system buffers rotate
+through its bound target's extent. The token tells the consumer that the extent still holds the
+frame of the object it was handed. TEXCOPY and PRESENT_COPY read the live target only while the
+token is set and the attached object is the one the consumer names.
 Otherwise they refuse, and the consumer samples the staged buffer instead.
 
 FINISH remains the generic synchronisation primitive (resource uploads, and the end of a frame on an

@@ -2194,6 +2194,34 @@ a 1280×720 window under a 1920×1080 compositor, Quake III measured 26.1 fps wi
 against 10.1 fps when the window fell back to the staged path **[HW]**. A fullscreen client that
 takes the scanout lease makes no copy and is unaffected.
 
+**The render finish has the same hazard.** The finish chain (flush packet, then a one-word
+device-to-host read of the database, `wc_3d_render_finish_locked()`) is a DMA that reads from
+the Cougar once the fragment pipeline has drained. The vertical-retrace ISR's routed status
+read, landing while that read executes, failed occasionally under a compositor that keeps
+the vblank interrupt armed (xfwm4 GLX compositing with one native Quake III: wedges came 23,
+76 and 130 seconds in), and the ISR latched the failure as a wedge **[HW]**:
+
+- Both wedges taken with the instrumented module end the same way: the ISR's guarded `0x8044`
+  read fails with only the vertical-retrace summary pending (`PY_CSR` status `0x8e080080`), the
+  ring is empty (`head == tail`), and a finish kick is the last DMA event. The guarded snapshot
+  taken 38 and 48 microseconds later reads `0x8044` successfully (`0x01010005`), the input FIFO
+  empty (`PY_GRFSTAT 0x8100`) and both Tomcats at `TC_CSR 0x0c05`: the engine was neither stuck
+  nor misframed, the read had simply not been answered. Earlier wedges on this recipe (23
+  recorded) all end on the same kick and the same message.
+- With the routed interrupt deferred for the chain (`finish_quiet_irq`, default on), six runs
+  of 150 seconds each completed without a wedge, with about 9 900 VRT ISR reads per run and none
+  failing. The same module with `finish_quiet_irq=0` wedged on its first run (76 s). Before the
+  change the recipe wedged in 4 to 5 of every 6 runs.
+- The deferral is the copy's: `texcopy_irq_masked` is set before the chain starts and lifted
+  once the read has completed. It is skipped when a copy already holds it (the witness that is
+  running this finish lifts it) and while a swap is held, because the held fill needs the VRT
+  interrupt to be released. The VRT leaf is level-driven, so an edge that arrived during the
+  chain asserts again when the source is re-armed, a few milliseconds late at most.
+
+Why the Cougar cannot answer at that moment is still not known. Other synchronous readbacks
+(texture and colour) were not changed: none was ever the last event before a wedge, and the
+rule above is not proven for them.
+
 **The producer's copy is a ring job.** A copy that drains the ring, render-finishes, copies and
 render-finishes again inside the ioctl stalls behind a compositor that presents with the held fill
 ([§12.4.3](12-buffers-and-presentation.md)): the producer's frame is usually linked behind that
